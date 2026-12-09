@@ -1,0 +1,414 @@
+import type { User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { db } from './firebase';
+import type {
+  FamilyDoc,
+  FamilyMemberDoc,
+  InviteCodeDoc,
+  InvitePreview,
+  MemberRole,
+  UserIndexDoc,
+} from '../types/family';
+import { normalizeInviteCode } from './validation';
+
+const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const INVITE_TTL_DAYS = 30;
+
+function requireDb() {
+  if (!db) {
+    throw new Error('Firebase is not configured yet.');
+  }
+  return db;
+}
+
+export function generateInviteCode(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let code = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    code += INVITE_ALPHABET[bytes[i] % INVITE_ALPHABET.length];
+  }
+  return code;
+}
+
+export function detectDeviceLabel(): string {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return 'Web Device';
+  }
+  const ua = navigator.userAgent || '';
+  const isStandalone =
+    window.matchMedia?.('(display-mode: standalone)')?.matches ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true;
+
+  let os = 'Web';
+  if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) os = 'iPad';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Macintosh/i.test(ua)) os = 'Mac';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  let browser = 'Browser';
+  if (isStandalone) browser = 'Installed App';
+  else if (/Edg/i.test(ua)) browser = 'Edge';
+  else if (/CriOS|Chrome/i.test(ua)) browser = 'Chrome';
+  else if (/FxiOS|Firefox/i.test(ua)) browser = 'Firefox';
+  else if (/Safari/i.test(ua)) browser = 'Safari';
+
+  return `${os} · ${browser}`.slice(0, 50);
+}
+
+function resolveDisplayName(user: User): string {
+  const raw = user.displayName?.trim() || user.email?.split('@')[0] || 'Family Member';
+  return raw.slice(0, 60);
+}
+
+function makeExpiryTimestamp(): Timestamp {
+  return Timestamp.fromMillis(Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000);
+}
+
+export async function ensureUserIndex(user: User): Promise<UserIndexDoc> {
+  const database = requireDb();
+  const userRef = doc(database, 'users', user.uid);
+  const snap = await getDoc(userRef);
+  const safeName = resolveDisplayName(user);
+  const email = (user.email ?? '').slice(0, 120);
+  const photoURL = user.photoURL ?? null;
+
+  if (!snap.exists()) {
+    const newDoc = {
+      uid: user.uid,
+      email,
+      displayName: safeName,
+      photoURL,
+      activeFamilyId: null,
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(userRef, newDoc);
+    return {
+      ...newDoc,
+      updatedAt: Timestamp.now(),
+    };
+  }
+
+  await updateDoc(userRef, {
+    email,
+    displayName: safeName,
+    photoURL,
+    updatedAt: serverTimestamp(),
+  });
+
+  const data = snap.data() as UserIndexDoc;
+  return {
+    ...data,
+    email,
+    displayName: safeName,
+    photoURL,
+  };
+}
+
+export function subscribeUserIndex(
+  uid: string,
+  onData: (userDoc: UserIndexDoc | null) => void,
+  onError: (err: unknown) => void,
+): Unsubscribe {
+  const database = requireDb();
+  return onSnapshot(
+    doc(database, 'users', uid),
+    (snap) => {
+      onData(snap.exists() ? (snap.data() as UserIndexDoc) : null);
+    },
+    onError,
+  );
+}
+
+export async function clearActiveFamily(uid: string): Promise<void> {
+  const database = requireDb();
+  await updateDoc(doc(database, 'users', uid), {
+    activeFamilyId: null,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function lookupInviteCode(rawCode: string): Promise<InvitePreview | null> {
+  const database = requireDb();
+  const code = normalizeInviteCode(rawCode);
+  if (code.length !== 8) return null;
+
+  const snap = await getDoc(doc(database, 'inviteCodes', code));
+  if (!snap.exists()) return null;
+
+  const data = snap.data() as InviteCodeDoc;
+  const expired = data.expiresAt.toMillis() <= Date.now();
+  return {
+    code: data.code,
+    familyId: data.familyId,
+    familyName: data.familyName,
+    active: data.active,
+    expired,
+  };
+}
+
+export async function createFamilyGroup(user: User, rawFamilyName: string): Promise<string> {
+  const database = requireDb();
+  const familyName = rawFamilyName.trim().slice(0, 60);
+  if (!familyName) throw new Error('Family name is required.');
+
+  const familyRef = doc(collection(database, 'families'));
+  const inviteCode = generateInviteCode();
+  const safeName = resolveDisplayName(user);
+  const email = (user.email ?? '').slice(0, 120);
+  const photoURL = user.photoURL ?? null;
+
+  const batch = writeBatch(database);
+
+  batch.set(familyRef, {
+    name: familyName,
+    createdByUid: user.uid,
+    activeInviteCode: inviteCode,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(doc(database, 'families', familyRef.id, 'members', user.uid), {
+    uid: user.uid,
+    displayName: safeName,
+    email,
+    photoURL,
+    role: 'admin' satisfies MemberRole,
+    joinedWithCode: null,
+    deviceLabel: detectDeviceLabel(),
+    lastSeenAt: serverTimestamp(),
+    joinedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(doc(database, 'inviteCodes', inviteCode), {
+    code: inviteCode,
+    familyId: familyRef.id,
+    familyName,
+    active: true,
+    createdByUid: user.uid,
+    createdAt: serverTimestamp(),
+    expiresAt: makeExpiryTimestamp(),
+  });
+
+  batch.set(doc(database, 'users', user.uid), {
+    uid: user.uid,
+    email,
+    displayName: safeName,
+    photoURL,
+    activeFamilyId: familyRef.id,
+    updatedAt: serverTimestamp(),
+  });
+
+  await batch.commit();
+  return familyRef.id;
+}
+
+export async function joinFamilyWithCode(user: User, rawCode: string): Promise<string> {
+  const database = requireDb();
+  const preview = await lookupInviteCode(rawCode);
+  if (!preview) {
+    throw new Error('Invite code not found. Double-check the link with your family admin.');
+  }
+  if (!preview.active) {
+    throw new Error('This invite link was reset by a group admin. Ask for the latest link.');
+  }
+  if (preview.expired) {
+    throw new Error('This invite link has expired. Ask a group admin to reset and share a fresh link.');
+  }
+
+  const safeName = resolveDisplayName(user);
+  const email = (user.email ?? '').slice(0, 120);
+  const photoURL = user.photoURL ?? null;
+
+  const batch = writeBatch(database);
+
+  batch.set(doc(database, 'families', preview.familyId, 'members', user.uid), {
+    uid: user.uid,
+    displayName: safeName,
+    email,
+    photoURL,
+    role: 'member' satisfies MemberRole,
+    joinedWithCode: preview.code,
+    deviceLabel: detectDeviceLabel(),
+    lastSeenAt: serverTimestamp(),
+    joinedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(doc(database, 'users', user.uid), {
+    uid: user.uid,
+    email,
+    displayName: safeName,
+    photoURL,
+    activeFamilyId: preview.familyId,
+    updatedAt: serverTimestamp(),
+  });
+
+  await batch.commit();
+  return preview.familyId;
+}
+
+export function subscribeFamily(
+  familyId: string,
+  onData: (family: (FamilyDoc & { id: string }) | null) => void,
+  onError: (err: unknown) => void,
+): Unsubscribe {
+  const database = requireDb();
+  return onSnapshot(
+    doc(database, 'families', familyId),
+    (snap) => {
+      onData(snap.exists() ? { id: snap.id, ...(snap.data() as FamilyDoc) } : null);
+    },
+    onError,
+  );
+}
+
+export function subscribeFamilyMembers(
+  familyId: string,
+  onData: (members: FamilyMemberDoc[]) => void,
+  onError: (err: unknown) => void,
+): Unsubscribe {
+  const database = requireDb();
+  const q = query(
+    collection(database, 'families', familyId, 'members'),
+    orderBy('role', 'asc'),
+    orderBy('joinedAt', 'asc'),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs.map((d) => d.data() as FamilyMemberDoc);
+      onData(list);
+    },
+    onError,
+  );
+}
+
+export async function touchDevicePresence(familyId: string, user: User): Promise<void> {
+  const database = requireDb();
+  await updateDoc(doc(database, 'families', familyId, 'members', user.uid), {
+    displayName: resolveDisplayName(user),
+    photoURL: user.photoURL ?? null,
+    deviceLabel: detectDeviceLabel(),
+    lastSeenAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function resetInviteLink(
+  familyId: string,
+  familyName: string,
+  oldCode: string | null,
+  adminUid: string,
+): Promise<string> {
+  const database = requireDb();
+  const newCode = generateInviteCode();
+  const batch = writeBatch(database);
+
+  if (oldCode) {
+    batch.update(doc(database, 'inviteCodes', oldCode), {
+      active: false,
+    });
+  }
+
+  batch.set(doc(database, 'inviteCodes', newCode), {
+    code: newCode,
+    familyId,
+    familyName,
+    active: true,
+    createdByUid: adminUid,
+    createdAt: serverTimestamp(),
+    expiresAt: makeExpiryTimestamp(),
+  });
+
+  batch.update(doc(database, 'families', familyId), {
+    activeInviteCode: newCode,
+    updatedAt: serverTimestamp(),
+  });
+
+  await batch.commit();
+  return newCode;
+}
+
+export async function renameFamilyGroup(
+  familyId: string,
+  newName: string,
+  activeInviteCode: string | null,
+): Promise<void> {
+  const database = requireDb();
+  const trimmed = newName.trim().slice(0, 60);
+  if (!trimmed) throw new Error('Family name cannot be empty.');
+
+  const batch = writeBatch(database);
+  batch.update(doc(database, 'families', familyId), {
+    name: trimmed,
+    updatedAt: serverTimestamp(),
+  });
+
+  if (activeInviteCode) {
+    batch.update(doc(database, 'inviteCodes', activeInviteCode), {
+      familyName: trimmed,
+    });
+  }
+
+  await batch.commit();
+}
+
+export async function updateMemberRole(
+  familyId: string,
+  targetUid: string,
+  role: MemberRole,
+): Promise<void> {
+  const database = requireDb();
+  await updateDoc(doc(database, 'families', familyId, 'members', targetUid), {
+    role,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function removeFamilyMember(familyId: string, targetUid: string): Promise<void> {
+  const database = requireDb();
+  await deleteDoc(doc(database, 'families', familyId, 'members', targetUid));
+}
+
+export async function leaveFamilyGroup(
+  familyId: string,
+  uid: string,
+  activeInviteCode: string | null,
+  isLastMember: boolean,
+): Promise<void> {
+  const database = requireDb();
+  const batch = writeBatch(database);
+
+  batch.delete(doc(database, 'families', familyId, 'members', uid));
+  batch.update(doc(database, 'users', uid), {
+    activeFamilyId: null,
+    updatedAt: serverTimestamp(),
+  });
+
+  if (isLastMember) {
+    if (activeInviteCode) {
+      batch.delete(doc(database, 'inviteCodes', activeInviteCode));
+    }
+    batch.delete(doc(database, 'families', familyId));
+  }
+
+  await batch.commit();
+}

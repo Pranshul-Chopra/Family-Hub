@@ -1,0 +1,403 @@
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID)
+// Fields:
+//   - uid: string (required, matches {uid} and request.auth.uid, immutable)
+//   - email: string (required, <= 120 chars, valid email or empty string)
+//   - displayName: string (required, 1..60 chars)
+//   - photoURL: string | null (optional, <= 2048 chars, http/https URL if string)
+//   - activeFamilyId: string | null (required, 1..128 chars if non-null; non-null changes require post-batch family membership)
+//   - updatedAt: timestamp (required, must equal request.time)
+//
+// Collection: inviteCodes
+// Document ID: {code} (8-char uppercase non-ambiguous code matching ^[A-HJ-NP-Z2-9]{8}$)
+// Fields:
+//   - code: string (required, matches {code} and ^[A-HJ-NP-Z2-9]{8}$, immutable)
+//   - familyId: string (required, 1..128 chars, immutable)
+//   - familyName: string (required, 1..60 chars)
+//   - active: bool (required; must be true on create; on update may only become false)
+//   - createdByUid: string (required, 1..128 chars, must equal request.auth.uid on create, immutable)
+//   - createdAt: timestamp (required, must equal request.time on create, immutable)
+//   - expiresAt: timestamp (required, must be > request.time and <= request.time + 31d on create, immutable)
+//
+// Collection: families
+// Document ID: {familyId} (1..128 chars)
+// Fields:
+//   - name: string (required, 1..60 chars)
+//   - createdByUid: string (required, 1..128 chars, must equal request.auth.uid on create, immutable)
+//   - activeInviteCode: string | null (required, matches ^[A-HJ-NP-Z2-9]{8}$ if non-null)
+//   - createdAt: timestamp (required, must equal request.time on create, immutable)
+//   - updatedAt: timestamp (required, must equal request.time)
+//
+// Subcollection: families/{familyId}/members
+// Document ID: {memberUid} (Firebase Auth UID)
+// Fields:
+//   - uid: string (required, matches {memberUid}, immutable)
+//   - displayName: string (required, 1..60 chars; editable only by self)
+//   - email: string (required, <= 120 chars, valid email or empty string, immutable)
+//   - photoURL: string | null (optional, <= 2048 chars, http/https URL if string; editable only by self)
+//   - role: string (required, 'admin' | 'member'; editable only by family admin)
+//   - joinedWithCode: string | null (required, null on creator bootstrap or 8-char invite code on join, immutable)
+//   - deviceLabel: string (required, 1..50 chars; editable only by self)
+//   - lastSeenAt: timestamp (required, must equal request.time on create/self-heartbeat)
+//   - joinedAt: timestamp (required, must equal request.time on create, immutable)
+//   - updatedAt: timestamp (required, must equal request.time)
+//
+// ===============================================================
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated (Google Sign-In session)
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if user owns the resource by path UID
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify uid field matches authenticated caller on create
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate URL format (must start with https:// or http:// and contain no whitespace)
+    function isValidUrl(url) {
+      return url is string &&
+             (url.matches("^https://.+") || url.matches("^http://.+"));
+    }
+
+    // Validate email format
+    function isValidEmail(email) {
+      return email is string &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validate non-ambiguous 8-char invite code format
+    function isValidInviteCodeFormat(code) {
+      return code is string &&
+             code.matches("^[A-HJ-NP-Z2-9]{8}$");
+    }
+
+    // Verify email matches Firebase Auth token when an email claim is present
+    function hasValidAuthEmailIfPresent(email) {
+      return !('email' in request.auth.token) ||
+             !(request.auth.token.email is string) ||
+             request.auth.token.email.size() > 120 ||
+             email == request.auth.token.email;
+    }
+
+    // Canonical document paths
+    function familyPath(familyId) {
+      return /databases/$(database)/documents/families/$(familyId);
+    }
+
+    function memberPath(familyId, uid) {
+      return /databases/$(database)/documents/families/$(familyId)/members/$(uid);
+    }
+
+    function invitePath(code) {
+      return /databases/$(database)/documents/inviteCodes/$(code);
+    }
+
+    // Membership & Admin authorization checks (pre-batch state)
+    function isFamilyMember(familyId) {
+      return isAuthenticated() &&
+             exists(familyPath(familyId)) &&
+             exists(memberPath(familyId, request.auth.uid));
+    }
+
+    function isFamilyAdmin(familyId) {
+      return isFamilyMember(familyId) &&
+             get(memberPath(familyId, request.auth.uid)).data.role == 'admin';
+    }
+
+    // Post-batch membership check (used when setting activeFamilyId in atomic batches)
+    function isMemberAfter(familyId, uid) {
+      return existsAfter(memberPath(familyId, uid));
+    }
+
+    // Verify an atomic createFamilyGroup bootstrap batch for a brand-new family.
+    // Checking !exists(familyPath(familyId)) prevents a previously removed or demoted
+    // creator from reusing bootstrap privileges on an existing family.
+    function isBootstrappingFamily(familyId) {
+      return !exists(familyPath(familyId)) &&
+             existsAfter(familyPath(familyId)) &&
+             getAfter(familyPath(familyId)).data.createdByUid == request.auth.uid &&
+             existsAfter(memberPath(familyId, request.auth.uid)) &&
+             getAfter(memberPath(familyId, request.auth.uid)).data.role == 'admin';
+    }
+
+    // Verify invite code exists, targets this family, is active, and is unexpired
+    function inviteMatchesActiveFamily(code, familyId) {
+      let invite = get(invitePath(code)).data;
+      return invite.familyId == familyId &&
+             invite.active == true &&
+             invite.expiresAt > request.time;
+    }
+
+    function isValidActiveInviteForFamily(code, familyId) {
+      return exists(invitePath(code)) &&
+             inviteMatchesActiveFamily(code, familyId);
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update)
+    // ===============================================================
+
+    function isValidUserIndex(data, userId) {
+      return hasOnlyAllowedFields(['uid', 'email', 'displayName', 'photoURL', 'activeFamilyId', 'updatedAt']) &&
+             hasRequiredFields(['uid', 'email', 'displayName', 'activeFamilyId', 'updatedAt']) &&
+             data.uid is string &&
+             data.uid == userId &&
+             data.uid == request.auth.uid &&
+             data.email is string &&
+             data.email.size() <= 120 &&
+             (data.email == '' || isValidEmail(data.email)) &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 60 &&
+             (!('photoURL' in data) || data.photoURL == null || (isValidUrl(data.photoURL) && data.photoURL.size() <= 2048)) &&
+             (data.activeFamilyId == null || (data.activeFamilyId is string && data.activeFamilyId.size() >= 1 && data.activeFamilyId.size() <= 128)) &&
+             data.updatedAt == request.time;
+    }
+
+    function isValidInviteCode(data, code) {
+      return hasOnlyAllowedFields(['code', 'familyId', 'familyName', 'active', 'createdByUid', 'createdAt', 'expiresAt']) &&
+             hasRequiredFields(['code', 'familyId', 'familyName', 'active', 'createdByUid', 'createdAt', 'expiresAt']) &&
+             data.code is string &&
+             data.code == code &&
+             isValidInviteCodeFormat(data.code) &&
+             data.familyId is string &&
+             data.familyId.size() >= 1 &&
+             data.familyId.size() <= 128 &&
+             data.familyName is string &&
+             data.familyName.size() >= 1 &&
+             data.familyName.size() <= 60 &&
+             data.active is bool &&
+             data.createdByUid is string &&
+             data.createdByUid.size() >= 1 &&
+             data.createdByUid.size() <= 128 &&
+             data.createdAt is timestamp &&
+             data.expiresAt is timestamp;
+    }
+
+    function isValidFamily(data) {
+      return hasOnlyAllowedFields(['name', 'createdByUid', 'activeInviteCode', 'createdAt', 'updatedAt']) &&
+             hasRequiredFields(['name', 'createdByUid', 'activeInviteCode', 'createdAt', 'updatedAt']) &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 60 &&
+             data.createdByUid is string &&
+             data.createdByUid.size() >= 1 &&
+             data.createdByUid.size() <= 128 &&
+             (data.activeInviteCode == null || isValidInviteCodeFormat(data.activeInviteCode)) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyMember(data, memberUid) {
+      return hasOnlyAllowedFields(['uid', 'displayName', 'email', 'photoURL', 'role', 'joinedWithCode', 'deviceLabel', 'lastSeenAt', 'joinedAt', 'updatedAt']) &&
+             hasRequiredFields(['uid', 'displayName', 'email', 'role', 'joinedWithCode', 'deviceLabel', 'lastSeenAt', 'joinedAt', 'updatedAt']) &&
+             data.uid is string &&
+             data.uid == memberUid &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 60 &&
+             data.email is string &&
+             data.email.size() <= 120 &&
+             (data.email == '' || isValidEmail(data.email)) &&
+             (!('photoURL' in data) || data.photoURL == null || (isValidUrl(data.photoURL) && data.photoURL.size() <= 2048)) &&
+             data.role in ['admin', 'member'] &&
+             (data.joinedWithCode == null || isValidInviteCodeFormat(data.joinedWithCode)) &&
+             data.deviceLabel is string &&
+             data.deviceLabel.size() >= 1 &&
+             data.deviceLabel.size() <= 50 &&
+             data.lastSeenAt is timestamp &&
+             data.joinedAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    // ===============================================================
+    // Default Deny
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // users/{uid} — Personal active-family pointer & profile index
+    // ===============================================================
+
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+
+      allow create: if isOwner(uid) &&
+                       isValidUserIndex(request.resource.data, uid) &&
+                       uidUnchanged() &&
+                       (
+                         request.resource.data.activeFamilyId == null ||
+                         isMemberAfter(request.resource.data.activeFamilyId, uid)
+                       );
+
+      allow update: if isOwner(uid) &&
+                       isValidUserIndex(request.resource.data, uid) &&
+                       uidNotModified() &&
+                       areImmutableFieldsUnchanged(['uid']) &&
+                       (
+                         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['activeFamilyId']) ||
+                         request.resource.data.activeFamilyId == null ||
+                         isMemberAfter(request.resource.data.activeFamilyId, uid)
+                       );
+
+      allow delete: if false;
+    }
+
+    // ===============================================================
+    // inviteCodes/{code} — Get-only revocable invite links (no listing)
+    // ===============================================================
+
+    match /inviteCodes/{code} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+
+      allow create: if isAuthenticated() &&
+                       isValidInviteCode(request.resource.data, code) &&
+                       request.resource.data.active == true &&
+                       request.resource.data.createdByUid == request.auth.uid &&
+                       request.resource.data.createdAt == request.time &&
+                       request.resource.data.expiresAt > request.time &&
+                       request.resource.data.expiresAt <= request.time + duration.value(31, 'd') &&
+                       (
+                         isFamilyAdmin(request.resource.data.familyId) ||
+                         (
+                           isBootstrappingFamily(request.resource.data.familyId) &&
+                           getAfter(familyPath(request.resource.data.familyId)).data.activeInviteCode == code
+                         )
+                       );
+
+      allow update: if isFamilyAdmin(resource.data.familyId) &&
+                       isValidInviteCode(request.resource.data, code) &&
+                       areImmutableFieldsUnchanged(['code', 'familyId', 'createdByUid', 'createdAt', 'expiresAt']) &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'familyName']) &&
+                       (
+                         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['active']) ||
+                         request.resource.data.active == false
+                       );
+
+      allow delete: if isFamilyAdmin(resource.data.familyId);
+    }
+
+    // ===============================================================
+    // families/{familyId} & members/{memberUid}
+    // ===============================================================
+
+    match /families/{familyId} {
+      allow read: if isFamilyMember(familyId);
+
+      allow create: if isAuthenticated() &&
+                       familyId.size() >= 1 &&
+                       familyId.size() <= 128 &&
+                       isValidFamily(request.resource.data) &&
+                       request.resource.data.createdByUid == request.auth.uid &&
+                       request.resource.data.createdAt == request.time &&
+                       request.resource.data.updatedAt == request.time &&
+                       existsAfter(memberPath(familyId, request.auth.uid)) &&
+                       getAfter(memberPath(familyId, request.auth.uid)).data.role == 'admin';
+
+      allow update: if isFamilyAdmin(familyId) &&
+                       isValidFamily(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['createdByUid', 'createdAt']) &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'activeInviteCode', 'updatedAt']) &&
+                       request.resource.data.updatedAt == request.time;
+
+      // Deleting the family group is restricted to admins (including the last remaining member
+      // exiting via leaveFamilyGroup, since the UI prevents a sole admin from leaving before
+      // promoting another admin).
+      allow delete: if isFamilyAdmin(familyId);
+
+      match /members/{memberUid} {
+        allow read: if isFamilyMember(familyId);
+
+        allow create: if isOwner(memberUid) &&
+                         isValidFamilyMember(request.resource.data, memberUid) &&
+                         uidUnchanged() &&
+                         hasValidAuthEmailIfPresent(request.resource.data.email) &&
+                         request.resource.data.lastSeenAt == request.time &&
+                         request.resource.data.joinedAt == request.time &&
+                         request.resource.data.updatedAt == request.time &&
+                         (
+                           (
+                             request.resource.data.role == 'admin' &&
+                             request.resource.data.joinedWithCode == null &&
+                             isBootstrappingFamily(familyId)
+                           ) ||
+                           (
+                             request.resource.data.role == 'member' &&
+                             request.resource.data.joinedWithCode is string &&
+                             exists(familyPath(familyId)) &&
+                             isValidActiveInviteForFamily(request.resource.data.joinedWithCode, familyId)
+                           )
+                         );
+
+        allow update: if isValidFamilyMember(request.resource.data, memberUid) &&
+                         uidNotModified() &&
+                         areImmutableFieldsUnchanged(['uid', 'email', 'joinedWithCode', 'joinedAt']) &&
+                         request.resource.data.updatedAt == request.time &&
+                         (
+                           (
+                             isOwner(memberUid) &&
+                             isFamilyMember(familyId) &&
+                             request.resource.data.role == resource.data.role &&
+                             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL', 'deviceLabel', 'lastSeenAt', 'updatedAt']) &&
+                             (
+                               !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastSeenAt']) ||
+                               request.resource.data.lastSeenAt == request.time
+                             )
+                           ) ||
+                           (
+                             isFamilyAdmin(familyId) &&
+                             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'updatedAt'])
+                           )
+                         );
+
+        allow delete: if isOwner(memberUid) || isFamilyAdmin(familyId);
+      }
+    }
+  }
+}
