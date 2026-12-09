@@ -352,11 +352,80 @@
     font-size: 0.9375rem;
   }
 
+  .setup-details {
+    margin-block-start: 0.25rem;
+  }
+
+  .setup-details summary {
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--accent);
+    padding-block: 0.35rem;
+  }
+
   .setup-steps {
     list-style: decimal;
     padding-inline-start: 1.25rem;
+    margin-block-start: 0.4rem;
     display: grid;
     gap: 0.35rem;
+  }
+
+  .demo-bar {
+    background-color: var(--bg-surface);
+    border-block-end: 1px solid var(--border-subtle);
+    padding-block: 0.6rem;
+    padding-inline-start: max(1rem, env(safe-area-inset-left, 0px));
+    padding-inline-end: max(1rem, env(safe-area-inset-right, 0px));
+  }
+
+  .demo-bar-row {
+    max-inline-size: 46rem;
+    margin-inline: auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+  }
+
+  .demo-switcher {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    flex: 1 1 14rem;
+    min-inline-size: 0;
+  }
+
+  .demo-switcher label {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .demo-switcher select {
+    max-inline-size: 100%;
+    min-inline-size: 0;
+    flex: 1 1 10rem;
+    font: inherit;
+    font-size: max(1rem, 0.9375rem);
+    min-block-size: var(--target-size);
+    padding: 0.35rem 0.6rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+
+  .demo-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+
+  .pill-demo {
+    background-color: var(--bg-accent-soft);
+    color: var(--text-success);
   }
 
   .signin-actions {

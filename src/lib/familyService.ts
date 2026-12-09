@@ -23,9 +23,8 @@ import type {
   MemberRole,
   UserIndexDoc,
 } from '../types/family';
-import { normalizeInviteCode } from './validation';
+import { generateInviteCode, normalizeInviteCode } from './validation';
 
-const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const INVITE_TTL_DAYS = 30;
 
 function requireDb() {
@@ -33,16 +32,6 @@ function requireDb() {
     throw new Error('Firebase is not configured yet.');
   }
   return db;
-}
-
-export function generateInviteCode(): string {
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  let code = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    code += INVITE_ALPHABET[bytes[i] % INVITE_ALPHABET.length];
-  }
-  return code;
 }
 
 export function detectDeviceLabel(): string {

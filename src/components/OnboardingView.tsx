@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import type { User } from 'firebase/auth';
+import type { ActiveUserProfile, FamilyActions } from '../lib/familyBackend';
 import type { InvitePreview } from '../types/family';
 import {
   formatInviteCode,
@@ -8,10 +8,10 @@ import {
   validateFamilyName,
   validateInviteCodeInput,
 } from '../lib/validation';
-import { createFamilyGroup, joinFamilyWithCode, lookupInviteCode } from '../lib/familyService';
 
 interface OnboardingViewProps {
-  user: User;
+  user: ActiveUserProfile;
+  actions: FamilyActions;
   initialInviteCode: string | null;
   onFamilyConnected: () => void;
   onSignOut: () => void;
@@ -20,6 +20,7 @@ interface OnboardingViewProps {
 
 export function OnboardingView({
   user,
+  actions,
   initialInviteCode,
   onFamilyConnected,
   onSignOut,
@@ -49,7 +50,8 @@ export function OnboardingView({
     setInviteInput(formatInviteCode(initialInviteCode));
     let cancelled = false;
     setCheckingCode(true);
-    lookupInviteCode(initialInviteCode)
+    actions
+      .lookupInviteCode(initialInviteCode)
       .then((result) => {
         if (!cancelled) {
           setPreview(result);
@@ -64,7 +66,7 @@ export function OnboardingView({
     return () => {
       cancelled = true;
     };
-  }, [initialInviteCode]);
+  }, [actions, initialInviteCode]);
 
   const handleInviteChange = async (value: string) => {
     setInviteInput(value);
@@ -75,7 +77,7 @@ export function OnboardingView({
     if (normalized.length === 8 && !validateInviteCodeInput(normalized)) {
       setCheckingCode(true);
       try {
-        const result = await lookupInviteCode(normalized);
+        const result = await actions.lookupInviteCode(normalized);
         setPreview(result);
       } catch {
         setPreview(null);
@@ -99,7 +101,7 @@ export function OnboardingView({
 
     setSubmittingMode('create');
     try {
-      await createFamilyGroup(user, familyName);
+      await actions.createFamilyGroup(familyName);
       onNotify(`Created "${familyName.trim()}". Share the invite link with your family!`, 'success');
       onFamilyConnected();
     } catch (error) {
@@ -123,7 +125,7 @@ export function OnboardingView({
 
     setSubmittingMode('join');
     try {
-      await joinFamilyWithCode(user, inviteInput);
+      await actions.joinFamilyWithCode(inviteInput);
       onNotify('Joined your family group!', 'success');
       onFamilyConnected();
     } catch (error) {
@@ -219,9 +221,7 @@ export function OnboardingView({
                 )}
               </div>
 
-              {checkingCode && (
-                <p className="status-note">Checking invite code…</p>
-              )}
+              {checkingCode && <p className="status-note">Checking invite code…</p>}
 
               {!checkingCode && preview && preview.active && !preview.expired && (
                 <div className="preview-chip" role="status">

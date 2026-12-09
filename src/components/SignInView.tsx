@@ -6,6 +6,7 @@ interface SignInViewProps {
   busy: boolean;
   errorMessage: string | null;
   onGoogleSignIn: () => void;
+  onLaunchDemo: (mode: 'seeded' | 'empty') => void;
 }
 
 export function SignInView({
@@ -14,6 +15,7 @@ export function SignInView({
   busy,
   errorMessage,
   onGoogleSignIn,
+  onLaunchDemo,
 }: SignInViewProps) {
   return (
     <main className="page-shell centered-shell">
@@ -61,22 +63,7 @@ export function SignInView({
           </div>
         )}
 
-        {!isConfigured ? (
-          <div className="setup-box" role="region" aria-label="Firebase setup instructions">
-            <h2>Firebase setup needed</h2>
-            <p>
-              Add your Firebase web app config to <code>.env.local</code> (copied from{' '}
-              <code>.env.example</code>) or run with <code>VITE_USE_EMULATORS=true</code>.
-            </p>
-            <ol className="setup-steps">
-              <li>
-                Run <code>npx -y firebase-tools@latest login</code>
-              </li>
-              <li>Create or select your Firebase project and enable Google Sign-In</li>
-              <li>Provision Cloud Firestore and deploy rules &amp; hosting</li>
-            </ol>
-          </div>
-        ) : (
+        {isConfigured ? (
           <div className="signin-actions">
             {errorMessage && (
               <div className="inline-error" role="alert">
@@ -113,6 +100,41 @@ export function SignInView({
               </svg>
               <span>{busy ? 'Signing in…' : 'Continue with Google'}</span>
             </button>
+          </div>
+        ) : (
+          <div className="setup-box" role="region" aria-label="Interactive demo and Firebase setup">
+            <h2>Interactive Demo &amp; Firebase Setup</h2>
+            <p>
+              Preview all 4 connected devices, WhatsApp-style admin controls, and auto-updates
+              immediately, or add your Firebase config to <code>.env.local</code> for live Google
+              Sign-In.
+            </p>
+            <div className="signin-actions">
+              <button
+                type="button"
+                className="btn btn-primary btn-large"
+                onClick={() => onLaunchDemo('seeded')}
+              >
+                Launch 4-Device Demo
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-full"
+                onClick={() => onLaunchDemo('empty')}
+              >
+                Try Fresh Onboarding Flow
+              </button>
+            </div>
+            <details className="setup-details">
+              <summary>Live Firebase setup steps</summary>
+              <ol className="setup-steps">
+                <li>
+                  Run <code>npx -y firebase-tools@latest login</code>
+                </li>
+                <li>Create your Firebase project &amp; enable Google Sign-In</li>
+                <li>Provision Cloud Firestore &amp; copy credentials to <code>.env.local</code></li>
+              </ol>
+            </details>
           </div>
         )}
       </section>

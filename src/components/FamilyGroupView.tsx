@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import type { User } from 'firebase/auth';
+import type { ActiveUserProfile, FamilyActions } from '../lib/familyBackend';
 import type { FamilyDoc, FamilyMemberDoc } from '../types/family';
 import {
   buildInviteUrl,
@@ -7,19 +7,13 @@ import {
   friendlyFirebaseError,
   validateFamilyName,
 } from '../lib/validation';
-import {
-  leaveFamilyGroup,
-  removeFamilyMember,
-  renameFamilyGroup,
-  resetInviteLink,
-  updateMemberRole,
-} from '../lib/familyService';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ModalDialog } from './ModalDialog';
 import { MemberRow } from './MemberRow';
 
 interface FamilyGroupViewProps {
-  user: User;
+  user: ActiveUserProfile;
+  actions: FamilyActions;
   family: FamilyDoc & { id: string };
   members: FamilyMemberDoc[];
   onSignOut: () => void;
@@ -30,6 +24,7 @@ interface FamilyGroupViewProps {
 
 export function FamilyGroupView({
   user,
+  actions,
   family,
   members,
   onSignOut,
@@ -96,7 +91,7 @@ export function FamilyGroupView({
   const handleResetInviteLink = async () => {
     setBusyAction(true);
     try {
-      await resetInviteLink(family.id, family.name, family.activeInviteCode, user.uid);
+      await actions.resetInviteLink(family.id, family.name, family.activeInviteCode);
       setConfirmResetLink(false);
       onNotify('Invite link reset. Previous links no longer work.', 'success');
     } catch (err) {
@@ -115,7 +110,7 @@ export function FamilyGroupView({
     }
     setBusyAction(true);
     try {
-      await renameFamilyGroup(family.id, renameDraft, family.activeInviteCode);
+      await actions.renameFamilyGroup(family.id, renameDraft, family.activeInviteCode);
       setRenameOpen(false);
       onNotify('Family name updated.', 'success');
     } catch (error) {
@@ -129,7 +124,7 @@ export function FamilyGroupView({
     const nextRole = member.role === 'admin' ? 'member' : 'admin';
     setBusyAction(true);
     try {
-      await updateMemberRole(family.id, member.uid, nextRole);
+      await actions.updateMemberRole(family.id, member.uid, nextRole);
       setSelectedMember(null);
       onNotify(
         nextRole === 'admin'
@@ -149,7 +144,7 @@ export function FamilyGroupView({
     const target = confirmRemoveMember;
     setBusyAction(true);
     try {
-      await removeFamilyMember(family.id, target.uid);
+      await actions.removeFamilyMember(family.id, target.uid);
       setConfirmRemoveMember(null);
       onNotify(`${target.displayName} was removed from the family group.`, 'info');
     } catch (error) {
@@ -163,7 +158,7 @@ export function FamilyGroupView({
     if (isSoleAdminWithOthers) return;
     setBusyAction(true);
     try {
-      await leaveFamilyGroup(family.id, user.uid, family.activeInviteCode, isLastMember);
+      await actions.leaveFamilyGroup(family.id, family.activeInviteCode, isLastMember);
       setConfirmLeave(false);
       onNotify('You left the family group.', 'info');
       onLeftFamily();

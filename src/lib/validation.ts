@@ -1,4 +1,15 @@
 export const INVITE_CODE_REGEX = /^[A-HJ-NP-Z2-9]{8}$/;
+const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateInviteCode(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let code = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    code += INVITE_ALPHABET[bytes[i] % INVITE_ALPHABET.length];
+  }
+  return code;
+}
 
 export function normalizeInviteCode(raw: string): string {
   const trimmed = raw.trim();
