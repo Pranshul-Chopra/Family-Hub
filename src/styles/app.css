@@ -6,9 +6,15 @@
     body,
     main,
     header,
+    footer,
+    nav,
+    article,
+    aside,
     section,
     dialog,
     div,
+    span,
+    label,
     form,
     fieldset,
     input,
@@ -783,7 +789,7 @@
     inset-block-end: max(1rem, env(safe-area-inset-bottom, 0px));
     inset-inline: 1rem;
     margin-inline: auto;
-    inline-size: min(calc(100vw - 2rem), 28rem);
+    inline-size: min(calc(100% - 2rem), 28rem);
     display: grid;
     gap: 0.5rem;
     pointer-events: none;
