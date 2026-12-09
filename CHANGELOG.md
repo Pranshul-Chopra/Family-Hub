@@ -2,6 +2,10 @@
 
 All notable updates to Family Hub are tracked here.
 
+## [v0.3.0] - 2026-12-09
+
+- Implement Phase 3 Flexible Criteria and Unified Stock List
+
 ## [v0.2.0] - 2026-12-09
 
 - Fix release script null output handling
