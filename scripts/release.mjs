@@ -14,11 +14,12 @@ if (!bump) {
 
 function run(cmd, cmdArgs, options = {}) {
   const executable = process.platform === 'win32' && cmd === 'npm' ? 'npm.cmd' : cmd;
-  return execFileSync(executable, cmdArgs, {
+  const output = execFileSync(executable, cmdArgs, {
     encoding: 'utf8',
     shell: executable.endsWith('.cmd'),
     ...options,
-  }).trim();
+  });
+  return typeof output === 'string' ? output.trim() : '';
 }
 
 const dirty = run('git', ['status', '--porcelain']);
