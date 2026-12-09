@@ -1,7 +1,25 @@
 {
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Family Hub",
+        "supportEmail": "pranshulchopra@gmail.com",
+        "authorizedRedirectUris": [
+          "https://family-hub-for-us.firebaseapp.com/__/auth/handler",
+          "https://family-hub-for-us.web.app/__/auth/handler",
+          "http://localhost:5173",
+          "http://localhost:5000"
+        ]
+      }
+    }
+  },
   "firestore": {
     "rules": "firestore.rules",
-    "indexes": "firestore.indexes.json"
+    "indexes": "firestore.indexes.json",
+    "edition": "enterprise",
+    "dataAccessMode": "FIRESTORE_NATIVE",
+    "database": "family-hub",
+    "location": "asia-south2"
   },
   "hosting": {
     "public": "dist",

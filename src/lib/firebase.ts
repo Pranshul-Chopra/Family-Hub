@@ -15,6 +15,8 @@ import {
 } from 'firebase/firestore';
 
 const useEmulators = import.meta.env.VITE_USE_EMULATORS === 'true';
+const firestoreDatabaseId =
+  import.meta.env.VITE_FIREBASE_DATABASE_ID || (useEmulators ? '(default)' : 'family-hub');
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || (useEmulators ? 'demo-api-key' : ''),
@@ -42,15 +44,19 @@ if (isFirebaseConfigured) {
   app = initializeApp(firebaseConfig);
   auth = getAuth(app);
 
-  // Enable offline persistence with multi-tab support so family devices stay responsive on weak Wi-Fi/cellular.
+  // Real-time onSnapshot listeners and persistentLocalCache are required for live 4-device sync and offline resilience.
   try {
-    db = initializeFirestore(app, {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
-    });
+    db = initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      firestoreDatabaseId,
+    );
   } catch {
-    db = getFirestore(app);
+    db = getFirestore(app, firestoreDatabaseId);
   }
 
   googleProvider = new GoogleAuthProvider();
