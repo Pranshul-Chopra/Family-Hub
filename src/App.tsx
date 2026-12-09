@@ -21,11 +21,14 @@ import {
   friendlyFirebaseError,
   getInviteCodeFromLocation,
 } from './lib/validation';
+import { useAutoUpdate } from './hooks/useAutoUpdate';
 import type { FamilyDoc, FamilyMemberDoc, UserIndexDoc } from './types/family';
 import { FamilyGroupView } from './components/FamilyGroupView';
 import { OnboardingView } from './components/OnboardingView';
 import { SignInView } from './components/SignInView';
 import { ToastRegion, type ToastMessage } from './components/ToastRegion';
+import { UpdateBar } from './components/UpdateBar';
+import { VersionFooter } from './components/VersionFooter';
 
 const PENDING_INVITE_STORAGE_KEY = 'familyHub_pendingInvite';
 
@@ -68,6 +71,15 @@ export function App() {
     },
     [dismissToast],
   );
+
+  const {
+    currentRelease,
+    checking: checkingUpdate,
+    applying: applyingUpdate,
+    pendingUpdate,
+    checkForUpdates,
+    applyPendingUpdate,
+  } = useAutoUpdate({ onNotify: notify });
 
   // Resolve any pending OAuth redirect sign-in on mobile browsers.
   useEffect(() => {
@@ -306,10 +318,20 @@ export function App() {
   }
 
   return (
-    <>
+    <div className="app-frame">
+      <UpdateBar
+        pendingUpdate={pendingUpdate}
+        applying={applyingUpdate}
+        onApply={applyPendingUpdate}
+      />
       {content}
+      <VersionFooter
+        release={currentRelease}
+        checking={checkingUpdate}
+        onCheckForUpdates={checkForUpdates}
+      />
       <ToastRegion toasts={toasts} suppressDisplay={modalOpen} onDismiss={dismissToast} />
-    </>
+    </div>
   );
 }
 export default App;

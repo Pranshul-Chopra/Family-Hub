@@ -1,4 +1,4 @@
-const CACHE_NAME = 'family-hub-shell-v1';
+const CACHE_NAME = 'family-hub-shell-v2';
 const SHELL_FILES = ['/index.html', '/manifest.webmanifest', '/favicon.svg', '/icon-192.png'];
 
 self.addEventListener('install', (event) => {
@@ -22,14 +22,20 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  // Never intercept Firebase Auth handlers or reserved paths.
-  if (url.pathname.startsWith('/__/')) return;
+  // Never intercept Firebase Auth handlers or live version manifest checks.
+  if (url.pathname.startsWith('/__/') || url.pathname === '/version.json') return;
 
   // Network-first for HTML navigations so deployed CI/CD updates apply immediately on phones.
   if (request.mode === 'navigate') {
