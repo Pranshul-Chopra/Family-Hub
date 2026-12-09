@@ -47,6 +47,20 @@
 //   - lastSeenAt: timestamp (required, must equal request.time on create/self-heartbeat)
 //   - joinedAt: timestamp (required, must equal request.time on create, immutable)
 //   - updatedAt: timestamp (required, must equal request.time)
+//   - currentStatus: map | null (optional, Phase 2 live status; editable only by self)
+//       - availability: string (required, 'available' | 'busy' | 'away' | 'health' | 'holiday' | 'dnd')
+//       - emoji: string (required, 1..8 chars)
+//       - label: string (required, 1..40 chars)
+//       - note: string | null (optional, <= 140 chars if string)
+//       - etaAt: timestamp | null (optional)
+//       - expiresAt: timestamp | null (optional)
+//       - updatedAt: timestamp (required, must equal request.time when currentStatus is non-null on create/update)
+//   - holiday: map | null (optional, Phase 2 holiday range; editable only by self)
+//       - active: bool (required)
+//       - startDate: string | null (optional, YYYY-MM-DD matching ^\d{4}-\d{2}-\d{2}$ if string)
+//       - endDate: string | null (optional, YYYY-MM-DD matching ^\d{4}-\d{2}-\d{2}$ if string)
+//       - label: string | null (optional, <= 60 chars if string)
+//       - updatedAt: timestamp (required, must equal request.time when holiday is non-null on create/update)
 //
 // ===============================================================
 
@@ -111,6 +125,13 @@ service cloud.firestore {
     function isValidInviteCodeFormat(code) {
       return code is string &&
              code.matches("^[A-HJ-NP-Z2-9]{8}$");
+    }
+
+    // Validate YYYY-MM-DD calendar date string format (format-only check)
+    function isValidCalendarDateString(dateStr) {
+      return dateStr is string &&
+             dateStr.size() == 10 &&
+             dateStr.matches("^\\d{4}-\\d{2}-\\d{2}$");
     }
 
     // Verify email matches Firebase Auth token when an email claim is present
@@ -230,8 +251,37 @@ service cloud.firestore {
              data.updatedAt is timestamp;
     }
 
+    function isValidMemberStatus(status) {
+      return status is map &&
+             status.keys().hasOnly(['availability', 'emoji', 'label', 'note', 'etaAt', 'expiresAt', 'updatedAt']) &&
+             status.keys().hasAll(['availability', 'emoji', 'label', 'updatedAt']) &&
+             status.availability is string &&
+             status.availability in ['available', 'busy', 'away', 'health', 'holiday', 'dnd'] &&
+             status.emoji is string &&
+             status.emoji.size() >= 1 &&
+             status.emoji.size() <= 8 &&
+             status.label is string &&
+             status.label.size() >= 1 &&
+             status.label.size() <= 40 &&
+             (!('note' in status) || status.note == null || (status.note is string && status.note.size() <= 140)) &&
+             (!('etaAt' in status) || status.etaAt == null || status.etaAt is timestamp) &&
+             (!('expiresAt' in status) || status.expiresAt == null || status.expiresAt is timestamp) &&
+             status.updatedAt is timestamp;
+    }
+
+    function isValidMemberHoliday(holiday) {
+      return holiday is map &&
+             holiday.keys().hasOnly(['active', 'startDate', 'endDate', 'label', 'updatedAt']) &&
+             holiday.keys().hasAll(['active', 'updatedAt']) &&
+             holiday.active is bool &&
+             (!('startDate' in holiday) || holiday.startDate == null || isValidCalendarDateString(holiday.startDate)) &&
+             (!('endDate' in holiday) || holiday.endDate == null || isValidCalendarDateString(holiday.endDate)) &&
+             (!('label' in holiday) || holiday.label == null || (holiday.label is string && holiday.label.size() <= 60)) &&
+             holiday.updatedAt is timestamp;
+    }
+
     function isValidFamilyMember(data, memberUid) {
-      return hasOnlyAllowedFields(['uid', 'displayName', 'email', 'photoURL', 'role', 'joinedWithCode', 'deviceLabel', 'lastSeenAt', 'joinedAt', 'updatedAt']) &&
+      return hasOnlyAllowedFields(['uid', 'displayName', 'email', 'photoURL', 'role', 'joinedWithCode', 'deviceLabel', 'lastSeenAt', 'joinedAt', 'updatedAt', 'currentStatus', 'holiday']) &&
              hasRequiredFields(['uid', 'displayName', 'email', 'role', 'joinedWithCode', 'deviceLabel', 'lastSeenAt', 'joinedAt', 'updatedAt']) &&
              data.uid is string &&
              data.uid == memberUid &&
@@ -249,7 +299,9 @@ service cloud.firestore {
              data.deviceLabel.size() <= 50 &&
              data.lastSeenAt is timestamp &&
              data.joinedAt is timestamp &&
-             data.updatedAt is timestamp;
+             data.updatedAt is timestamp &&
+             (!('currentStatus' in data) || data.currentStatus == null || isValidMemberStatus(data.currentStatus)) &&
+             (!('holiday' in data) || data.holiday == null || isValidMemberHoliday(data.holiday));
     }
 
     // ===============================================================
@@ -361,6 +413,12 @@ service cloud.firestore {
                          request.resource.data.lastSeenAt == request.time &&
                          request.resource.data.joinedAt == request.time &&
                          request.resource.data.updatedAt == request.time &&
+                         (!('currentStatus' in request.resource.data) ||
+                          request.resource.data.currentStatus == null ||
+                          request.resource.data.currentStatus.updatedAt == request.time) &&
+                         (!('holiday' in request.resource.data) ||
+                          request.resource.data.holiday == null ||
+                          request.resource.data.holiday.updatedAt == request.time) &&
                          (
                            (
                              request.resource.data.role == 'admin' &&
@@ -384,10 +442,22 @@ service cloud.firestore {
                              isOwner(memberUid) &&
                              isFamilyMember(familyId) &&
                              request.resource.data.role == resource.data.role &&
-                             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL', 'deviceLabel', 'lastSeenAt', 'updatedAt']) &&
+                             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL', 'deviceLabel', 'lastSeenAt', 'updatedAt', 'currentStatus', 'holiday']) &&
                              (
                                !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastSeenAt']) ||
                                request.resource.data.lastSeenAt == request.time
+                             ) &&
+                             (
+                               !request.resource.data.diff(resource.data).affectedKeys().hasAny(['currentStatus']) ||
+                               !('currentStatus' in request.resource.data) ||
+                               request.resource.data.currentStatus == null ||
+                               request.resource.data.currentStatus.updatedAt == request.time
+                             ) &&
+                             (
+                               !request.resource.data.diff(resource.data).affectedKeys().hasAny(['holiday']) ||
+                               !('holiday' in request.resource.data) ||
+                               request.resource.data.holiday == null ||
+                               request.resource.data.holiday.updatedAt == request.time
                              )
                            ) ||
                            (

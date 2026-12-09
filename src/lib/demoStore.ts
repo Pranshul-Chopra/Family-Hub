@@ -1,12 +1,16 @@
 import type { Timestamp } from 'firebase/firestore';
 import type {
+  AvailabilityState,
   FamilyDoc,
   FamilyMemberDoc,
   InviteCodeDoc,
   InvitePreview,
+  MemberHolidayInput,
   MemberRole,
+  MemberStatusInput,
   UserIndexDoc,
 } from '../types/family.ts';
+import { addDaysToCalendarDate, getTodayCalendarDate } from './statusHelpers.ts';
 import { generateInviteCode, normalizeInviteCode } from './validation.ts';
 
 function fakeTimestamp(ms: number): Timestamp {
@@ -67,6 +71,24 @@ export const DEMO_PERSONAS: DemoPersona[] = [
   },
 ];
 
+interface StoredStatus {
+  availability: AvailabilityState;
+  emoji: string;
+  label: string;
+  note: string | null;
+  etaMs: number | null;
+  expiresMs: number | null;
+  updatedMs: number;
+}
+
+interface StoredHoliday {
+  active: boolean;
+  startDate: string | null;
+  endDate: string | null;
+  label: string | null;
+  updatedMs: number;
+}
+
 interface StoredMember {
   uid: string;
   displayName: string;
@@ -78,6 +100,8 @@ interface StoredMember {
   lastSeenMs: number;
   joinedMs: number;
   updatedMs: number;
+  currentStatus?: StoredStatus | null;
+  holiday?: StoredHoliday | null;
 }
 
 interface StoredFamily {
@@ -106,7 +130,7 @@ export interface DemoDatabaseState {
   users: Record<string, { activeFamilyId: string | null; updatedMs: number }>;
 }
 
-const STORAGE_KEY = 'familyHub_demoState_v1';
+const STORAGE_KEY = 'familyHub_demoState_v2';
 const CHANNEL_NAME = 'family-hub-demo-sync';
 const INVITE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -136,6 +160,47 @@ export function createSeededDemoState(nowMs = Date.now()): DemoDatabaseState {
   const familyId = 'demo_fam_chopra';
   const code = '7K9M2P4X';
   const fourConnected = DEMO_PERSONAS.slice(0, 4);
+  const todayIso = getTodayCalendarDate(new Date(nowMs));
+  const holidayEndIso = addDaysToCalendarDate(todayIso, 3);
+
+  const initialStatuses: Record<string, StoredStatus> = {
+    demo_dad: {
+      availability: 'available',
+      emoji: '🏠',
+      label: 'At Home',
+      note: 'Free for the evening',
+      etaMs: null,
+      expiresMs: null,
+      updatedMs: nowMs,
+    },
+    demo_mom: {
+      availability: 'away',
+      emoji: '🛒',
+      label: 'At the Store',
+      note: 'At the market — text if you need groceries',
+      etaMs: null,
+      expiresMs: nowMs + 45 * 60_000,
+      updatedMs: nowMs - 140_000,
+    },
+    demo_alex: {
+      availability: 'away',
+      emoji: '🚗',
+      label: 'On the Way',
+      note: 'Heading back from college',
+      etaMs: nowMs + 18 * 60_000,
+      expiresMs: nowMs + 60 * 60_000,
+      updatedMs: nowMs - 280_000,
+    },
+    demo_maya: {
+      availability: 'holiday',
+      emoji: '🏖️',
+      label: 'On Holiday',
+      note: 'School camp trip',
+      etaMs: null,
+      expiresMs: null,
+      updatedMs: nowMs - 420_000,
+    },
+  };
 
   const members: Record<string, StoredMember> = {};
   const users: Record<string, { activeFamilyId: string | null; updatedMs: number }> = {};
@@ -153,6 +218,17 @@ export function createSeededDemoState(nowMs = Date.now()): DemoDatabaseState {
       lastSeenMs: nowMs - offsetMs,
       joinedMs: nowMs - 86_400_000 + offsetMs,
       updatedMs: nowMs - offsetMs,
+      currentStatus: initialStatuses[persona.uid] ?? null,
+      holiday:
+        persona.uid === 'demo_maya'
+          ? {
+              active: true,
+              startDate: todayIso,
+              endDate: holidayEndIso,
+              label: 'School Camp Trip',
+              updatedMs: nowMs - offsetMs,
+            }
+          : null,
     };
     users[persona.uid] = { activeFamilyId: familyId, updatedMs: nowMs };
   });
@@ -300,6 +376,26 @@ export function getDemoFamilySnapshot(
         lastSeenAt: fakeTimestamp(m.lastSeenMs),
         joinedAt: fakeTimestamp(m.joinedMs),
         updatedAt: fakeTimestamp(m.updatedMs),
+        currentStatus: m.currentStatus
+          ? {
+              availability: m.currentStatus.availability,
+              emoji: m.currentStatus.emoji,
+              label: m.currentStatus.label,
+              note: m.currentStatus.note,
+              etaAt: m.currentStatus.etaMs ? fakeTimestamp(m.currentStatus.etaMs) : null,
+              expiresAt: m.currentStatus.expiresMs ? fakeTimestamp(m.currentStatus.expiresMs) : null,
+              updatedAt: fakeTimestamp(m.currentStatus.updatedMs),
+            }
+          : null,
+        holiday: m.holiday
+          ? {
+              active: m.holiday.active,
+              startDate: m.holiday.startDate,
+              endDate: m.holiday.endDate,
+              label: m.holiday.label,
+              updatedAt: fakeTimestamp(m.holiday.updatedMs),
+            }
+          : null,
       }),
     );
 
@@ -505,6 +601,70 @@ export function demoTouchPresence(familyId: string, uid: string): void {
   const now = Date.now();
   fam.members[uid].lastSeenMs = now;
   fam.members[uid].updatedMs = now;
+  writeDemoState(state);
+}
+
+export function demoUpdateMyStatus(
+  familyId: string,
+  uid: string,
+  input: MemberStatusInput | null,
+): void {
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  if (!fam || !fam.members[uid]) return;
+  const now = new Date();
+  const nowMs = now.getTime();
+
+  if (!input) {
+    fam.members[uid].currentStatus = null;
+  } else {
+    const label = input.label.trim().slice(0, 40) || 'Available';
+    const emoji = input.emoji.trim().slice(0, 8) || '🏠';
+    const note = input.note?.trim().slice(0, 140) || null;
+    const etaMs =
+      input.etaMinutes && input.etaMinutes > 0 ? nowMs + input.etaMinutes * 60_000 : null;
+    let expiresMs: number | null = null;
+    if (input.expiresAtEndOfDay) {
+      expiresMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
+    } else if (input.expiresInHours && input.expiresInHours > 0) {
+      expiresMs = nowMs + input.expiresInHours * 3_600_000;
+    }
+
+    fam.members[uid].currentStatus = {
+      availability: input.availability,
+      emoji,
+      label,
+      note,
+      etaMs,
+      expiresMs,
+      updatedMs: nowMs,
+    };
+  }
+  fam.members[uid].lastSeenMs = nowMs;
+  fam.members[uid].updatedMs = nowMs;
+  writeDemoState(state);
+}
+
+export function demoUpdateMyHoliday(
+  familyId: string,
+  uid: string,
+  input: MemberHolidayInput,
+): void {
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  if (!fam || !fam.members[uid]) return;
+  const nowMs = Date.now();
+  const labelTrimmed = input.label?.trim().slice(0, 60) || '';
+
+  fam.members[uid].holiday = {
+    active: input.active,
+    startDate: input.active ? input.startDate : null,
+    endDate: input.active ? input.endDate : null,
+    label: input.active && labelTrimmed ? labelTrimmed : null,
+    updatedMs: nowMs,
+  };
+  fam.members[uid].lastSeenMs = nowMs;
+  fam.members[uid].updatedMs = nowMs;
   writeDemoState(state);
 }
 

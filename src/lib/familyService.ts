@@ -20,7 +20,9 @@ import type {
   FamilyMemberDoc,
   InviteCodeDoc,
   InvitePreview,
+  MemberHolidayInput,
   MemberRole,
+  MemberStatusInput,
   UserIndexDoc,
 } from '../types/family';
 import { generateInviteCode, normalizeInviteCode } from './validation';
@@ -358,6 +360,77 @@ export async function renameFamilyGroup(
   }
 
   await batch.commit();
+}
+
+export async function updateMyStatus(
+  familyId: string,
+  uid: string,
+  input: MemberStatusInput | null,
+): Promise<void> {
+  const database = requireDb();
+  const memberRef = doc(database, 'families', familyId, 'members', uid);
+
+  if (!input) {
+    await updateDoc(memberRef, {
+      currentStatus: null,
+      lastSeenAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return;
+  }
+
+  const label = input.label.trim().slice(0, 40) || 'Available';
+  const emoji = input.emoji.trim().slice(0, 8) || '🏠';
+  const noteTrimmed = input.note?.trim().slice(0, 140) || '';
+  const now = new Date();
+  const etaAt =
+    input.etaMinutes && input.etaMinutes > 0
+      ? Timestamp.fromMillis(now.getTime() + input.etaMinutes * 60_000)
+      : null;
+
+  let expiresAt: Timestamp | null = null;
+  if (input.expiresAtEndOfDay) {
+    const endOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    expiresAt = Timestamp.fromMillis(endOfDay.getTime());
+  } else if (input.expiresInHours && input.expiresInHours > 0) {
+    expiresAt = Timestamp.fromMillis(now.getTime() + input.expiresInHours * 3_600_000);
+  }
+
+  await updateDoc(memberRef, {
+    currentStatus: {
+      availability: input.availability,
+      emoji,
+      label,
+      note: noteTrimmed || null,
+      etaAt,
+      expiresAt,
+      updatedAt: serverTimestamp(),
+    },
+    lastSeenAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function updateMyHoliday(
+  familyId: string,
+  uid: string,
+  input: MemberHolidayInput,
+): Promise<void> {
+  const database = requireDb();
+  const memberRef = doc(database, 'families', familyId, 'members', uid);
+  const labelTrimmed = input.label?.trim().slice(0, 60) || '';
+
+  await updateDoc(memberRef, {
+    holiday: {
+      active: input.active,
+      startDate: input.active ? input.startDate : null,
+      endDate: input.active ? input.endDate : null,
+      label: input.active && labelTrimmed ? labelTrimmed : null,
+      updatedAt: serverTimestamp(),
+    },
+    lastSeenAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
 }
 
 export async function updateMemberRole(

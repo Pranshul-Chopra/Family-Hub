@@ -1,5 +1,10 @@
 import type { User } from 'firebase/auth';
-import type { InvitePreview, MemberRole } from '../types/family';
+import type {
+  InvitePreview,
+  MemberHolidayInput,
+  MemberRole,
+  MemberStatusInput,
+} from '../types/family';
 import {
   createFamilyGroup,
   joinFamilyWithCode,
@@ -9,6 +14,8 @@ import {
   renameFamilyGroup,
   resetInviteLink,
   updateMemberRole,
+  updateMyHoliday,
+  updateMyStatus,
 } from './familyService';
 import {
   demoCreateFamilyGroup,
@@ -19,6 +26,8 @@ import {
   demoRenameFamilyGroup,
   demoResetInviteLink,
   demoUpdateMemberRole,
+  demoUpdateMyHoliday,
+  demoUpdateMyStatus,
   type DemoPersona,
 } from './demoStore';
 
@@ -46,6 +55,8 @@ export interface FamilyActions {
     activeInviteCode: string | null,
     isLastMember: boolean,
   ) => Promise<void>;
+  updateMyStatus: (familyId: string, input: MemberStatusInput | null) => Promise<void>;
+  updateMyHoliday: (familyId: string, input: MemberHolidayInput) => Promise<void>;
 }
 
 export function createFirebaseFamilyActions(user: User): FamilyActions {
@@ -60,6 +71,8 @@ export function createFirebaseFamilyActions(user: User): FamilyActions {
     removeFamilyMember,
     leaveFamilyGroup: (familyId, activeInviteCode, isLastMember) =>
       leaveFamilyGroup(familyId, user.uid, activeInviteCode, isLastMember),
+    updateMyStatus: (familyId, input) => updateMyStatus(familyId, user.uid, input),
+    updateMyHoliday: (familyId, input) => updateMyHoliday(familyId, user.uid, input),
   };
 }
 
@@ -74,5 +87,7 @@ export function createDemoFamilyActions(persona: DemoPersona): FamilyActions {
       demoUpdateMemberRole(familyId, targetUid, role),
     removeFamilyMember: async (familyId, targetUid) => demoRemoveFamilyMember(familyId, targetUid),
     leaveFamilyGroup: async (familyId) => demoLeaveFamilyGroup(familyId, persona.uid),
+    updateMyStatus: async (familyId, input) => demoUpdateMyStatus(familyId, persona.uid, input),
+    updateMyHoliday: async (familyId, input) => demoUpdateMyHoliday(familyId, persona.uid, input),
   };
 }

@@ -28,6 +28,8 @@ import {
 import {
   createDemoFamilyActions,
   createFirebaseFamilyActions,
+  type ActiveUserProfile,
+  type FamilyActions,
 } from './lib/familyBackend';
 import {
   clearInviteFromUrl,
@@ -37,8 +39,11 @@ import {
 import type { VersionManifest } from './lib/versioning';
 import { useAutoUpdate } from './hooks/useAutoUpdate';
 import type { FamilyDoc, FamilyMemberDoc, UserIndexDoc } from './types/family';
+import { AppNav, type AppTab } from './components/AppNav';
+import { ComingSoonTabView } from './components/ComingSoonTabView';
 import { DemoBar } from './components/DemoBar';
 import { FamilyGroupView } from './components/FamilyGroupView';
+import { HomeDashboardView } from './components/HomeDashboardView';
 import { OnboardingView } from './components/OnboardingView';
 import { SignInView } from './components/SignInView';
 import { ToastRegion, type ToastMessage } from './components/ToastRegion';
@@ -67,6 +72,7 @@ export function App() {
   const [members, setMembers] = useState<FamilyMemberDoc[]>([]);
   const [loadingGroup, setLoadingGroup] = useState(false);
 
+  const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [demoUid, setDemoUid] = useState<string | null>(getInitialDemoUid);
   const [demoTick, setDemoTick] = useState(0);
   const [simulatedUpdate, setSimulatedUpdate] = useState<VersionManifest | null>(null);
@@ -119,7 +125,6 @@ export function App() {
     [demoUid],
   );
 
-  // Sync live Demo Store across tabs and components when in Demo Mode.
   useEffect(() => {
     if (!isDemoMode) return;
     return subscribeDemoChanges(() => {
@@ -127,7 +132,6 @@ export function App() {
     });
   }, [isDemoMode]);
 
-  // Resolve any pending OAuth redirect sign-in on mobile browsers.
   useEffect(() => {
     if (!auth) return;
     getRedirectResult(auth).catch((err) => {
@@ -135,7 +139,6 @@ export function App() {
     });
   }, []);
 
-  // Track Firebase Auth session.
   useEffect(() => {
     if (!auth) return;
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
@@ -159,7 +162,6 @@ export function App() {
     return unsubscribe;
   }, [notify]);
 
-  // Subscribe to current user's activeFamilyId pointer (Firebase mode).
   useEffect(() => {
     if (!user || isDemoMode) return;
     const unsubscribe = subscribeUserIndex(
@@ -176,7 +178,6 @@ export function App() {
 
   const activeFamilyId = userIndex?.activeFamilyId ?? null;
 
-  // Subscribe to active family & member list (Firebase mode).
   useEffect(() => {
     if (!user || !activeFamilyId || isDemoMode) {
       if (!isDemoMode) {
@@ -257,7 +258,6 @@ export function App() {
     };
   }, [activeFamilyId, isDemoMode, notify, user]);
 
-  // Keep device label & lastSeenAt updated when opening/foregrounding the app.
   useEffect(() => {
     if (isDemoMode || !user || !activeFamilyId || !members.some((m) => m.uid === user.uid)) {
       return;
@@ -282,7 +282,6 @@ export function App() {
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [activeFamilyId, isDemoMode, members, user]);
 
-  // Compute live Demo snapshot & handle removed demo persona gracefully.
   const demoSnapshot = useMemo(() => {
     if (!activeDemoPersona) return null;
     void demoTick;
@@ -315,6 +314,7 @@ export function App() {
       const startUid = DEMO_PERSONAS[0].uid;
       sessionStorage.setItem(DEMO_UID_STORAGE_KEY, startUid);
       setDemoUid(startUid);
+      setActiveTab('home');
       setSimulatedUpdate(null);
       setDemoReleaseOverride(null);
       notify(
@@ -400,7 +400,44 @@ export function App() {
     applyPendingUpdate();
   };
 
+  const renderConnectedFamily = (
+    activeUser: ActiveUserProfile,
+    activeActions: FamilyActions,
+    activeFamily: FamilyDoc & { id: string },
+    activeMembers: FamilyMemberDoc[],
+  ) => {
+    if (activeTab === 'home') {
+      return (
+        <HomeDashboardView
+          user={activeUser}
+          actions={activeActions}
+          family={activeFamily}
+          members={activeMembers}
+          onOpenFamilyTab={() => setActiveTab('family')}
+          onNotify={notify}
+          onModalStateChange={setModalOpen}
+        />
+      );
+    }
+    if (activeTab === 'hub' || activeTab === 'chat') {
+      return <ComingSoonTabView mode={activeTab} onGoHome={() => setActiveTab('home')} />;
+    }
+    return (
+      <FamilyGroupView
+        user={activeUser}
+        actions={activeActions}
+        family={activeFamily}
+        members={activeMembers}
+        onSignOut={() => void handleSignOut()}
+        onLeftFamily={clearPendingInvite}
+        onNotify={notify}
+        onModalStateChange={setModalOpen}
+      />
+    );
+  };
+
   let content = null;
+  let showBottomNav = false;
 
   if (isDemoMode && activeDemoPersona && demoSnapshot) {
     const demoActions = createDemoFamilyActions(activeDemoPersona);
@@ -410,23 +447,21 @@ export function App() {
           user={activeDemoPersona}
           actions={demoActions}
           initialInviteCode={pendingInvite}
-          onFamilyConnected={clearPendingInvite}
+          onFamilyConnected={() => {
+            clearPendingInvite();
+            setActiveTab('home');
+          }}
           onSignOut={() => void handleSignOut()}
           onNotify={notify}
         />
       );
     } else {
-      content = (
-        <FamilyGroupView
-          user={activeDemoPersona}
-          actions={demoActions}
-          family={demoSnapshot.family}
-          members={demoSnapshot.members}
-          onSignOut={() => void handleSignOut()}
-          onLeftFamily={clearPendingInvite}
-          onNotify={notify}
-          onModalStateChange={setModalOpen}
-        />
+      showBottomNav = true;
+      content = renderConnectedFamily(
+        activeDemoPersona,
+        demoActions,
+        demoSnapshot.family,
+        demoSnapshot.members,
       );
     }
   } else if (!authReady || (user && activeFamilyId && loadingGroup && !family)) {
@@ -452,7 +487,7 @@ export function App() {
     );
   } else {
     const firebaseActions = createFirebaseFamilyActions(user);
-    const firebaseProfile = {
+    const firebaseProfile: ActiveUserProfile = {
       uid: user.uid,
       displayName: user.displayName || user.email?.split('@')[0] || 'Family Member',
       email: user.email || '',
@@ -465,29 +500,22 @@ export function App() {
           user={firebaseProfile}
           actions={firebaseActions}
           initialInviteCode={pendingInvite}
-          onFamilyConnected={clearPendingInvite}
+          onFamilyConnected={() => {
+            clearPendingInvite();
+            setActiveTab('home');
+          }}
           onSignOut={() => void handleSignOut()}
           onNotify={notify}
         />
       );
     } else {
-      content = (
-        <FamilyGroupView
-          user={firebaseProfile}
-          actions={firebaseActions}
-          family={family}
-          members={members}
-          onSignOut={() => void handleSignOut()}
-          onLeftFamily={clearPendingInvite}
-          onNotify={notify}
-          onModalStateChange={setModalOpen}
-        />
-      );
+      showBottomNav = true;
+      content = renderConnectedFamily(firebaseProfile, firebaseActions, family, members);
     }
   }
 
   return (
-    <div className="app-frame">
+    <div className={showBottomNav ? 'app-frame has-bottom-nav' : 'app-frame'}>
       {isDemoMode && activeDemoPersona && (
         <DemoBar
           activeUid={activeDemoPersona.uid}
@@ -495,12 +523,12 @@ export function App() {
           onResetSeeded={() => handleLaunchDemo('seeded')}
           onSimulateUpdate={() => {
             setSimulatedUpdate({
-              version: '0.1.1',
-              commit: 'demo123',
-              buildId: '0.1.1+demo123',
+              version: '0.2.1',
+              commit: 'demo201',
+              buildId: '0.2.1+demo201',
               builtAt: new Date().toISOString(),
             });
-            notify('Simulated new release v0.1.1 available.', 'info');
+            notify('Simulated new release v0.2.1 available.', 'info');
           }}
           onExitDemo={handleExitDemo}
         />
@@ -516,6 +544,7 @@ export function App() {
         checking={checkingUpdate}
         onCheckForUpdates={checkForUpdates}
       />
+      {showBottomNav && <AppNav activeTab={activeTab} onSelectTab={setActiveTab} />}
       <ToastRegion toasts={toasts} suppressDisplay={modalOpen} onDismiss={dismissToast} />
     </div>
   );

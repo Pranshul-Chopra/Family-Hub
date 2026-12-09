@@ -297,11 +297,11 @@ export function FamilyGroupView({
 
         <section className="panel-card roadmap-card" aria-labelledby="next-heading">
           <h2 id="next-heading" className="section-title">
-            Coming next once all 4 devices are connected
+            Upcoming phases
           </h2>
           <p className="section-subtitle">
-            Live statuses (At Home / Store / Driving), shared Needs board, recurring Reminders, and
-            the Family Activity Pulse.
+            Phases 3–6 add Flexible Criteria, the unified Stock &amp; Request list, Routine
+            Templates with Holiday auto-skip, Group &amp; Personal Chat, and Spark Alerts.
           </p>
           <div className="danger-footer">
             <button

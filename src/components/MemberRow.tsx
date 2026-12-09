@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { formatLastSeenShort } from '../lib/statusHelpers';
 import type { FamilyMemberDoc } from '../types/family';
 
 interface MemberRowProps {
@@ -6,18 +7,6 @@ interface MemberRowProps {
   isSelf: boolean;
   viewerIsAdmin: boolean;
   onManage: (member: FamilyMemberDoc) => void;
-}
-
-function formatLastSeen(member: FamilyMemberDoc): string {
-  if (!member.lastSeenAt) return 'Connected';
-  const diffMs = Date.now() - member.lastSeenAt.toMillis();
-  if (diffMs < 90_000) return 'Active just now';
-  const mins = Math.floor(diffMs / 60_000);
-  if (mins < 60) return `Seen ${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `Seen ${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  return `Seen ${days}d ago`;
 }
 
 export function MemberRow({ member, isSelf, viewerIsAdmin, onManage }: MemberRowProps) {
@@ -49,7 +38,7 @@ export function MemberRow({ member, isSelf, viewerIsAdmin, onManage }: MemberRow
           </div>
           <p className="member-email">{member.email}</p>
           <p className="member-device">
-            <span aria-hidden="true">📱</span> {member.deviceLabel} · {formatLastSeen(member)}
+            <span aria-hidden="true">📱</span> {member.deviceLabel} · {formatLastSeenShort(member)}
           </p>
         </div>
       </div>
