@@ -42,5 +42,6 @@ Every push or pull request to `main` runs [.github/workflows/ci-cd.yml](.github/
 
 ## Design Documents
 
+- [Phased Roadmap & Implementation Plan](docs/ROADMAP.md)
 - [Product Plan & Architecture](docs/PRODUCT_PLAN.md)
 - [Firestore Data Model & Rules Design](docs/DATA_MODEL.md)
