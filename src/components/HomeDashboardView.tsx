@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { ActiveUserProfile, FamilyActions } from '../lib/familyBackend';
 import type {
+  CriteriaDoc,
   FamilyDoc,
   FamilyMemberDoc,
   MemberHolidayInput,
   MemberStatusInput,
+  StockItemDoc,
 } from '../types/family';
 import {
   AVAILABILITY_META,
@@ -14,6 +16,7 @@ import {
   STATUS_PRESETS,
   type StatusPreset,
 } from '../lib/statusHelpers';
+import { getStoreSpotlightItems, resolveCriteriaDisplay } from '../lib/stockHelpers';
 import { friendlyFirebaseError } from '../lib/validation';
 import { HolidayEditorDialog } from './HolidayEditorDialog';
 import { ModalDialog } from './ModalDialog';
@@ -24,6 +27,9 @@ interface HomeDashboardViewProps {
   actions: FamilyActions;
   family: FamilyDoc & { id: string };
   members: FamilyMemberDoc[];
+  criteria: CriteriaDoc[];
+  stockItems: StockItemDoc[];
+  onOpenHubTab: (criteriaId?: string) => void;
   onOpenFamilyTab: () => void;
   onNotify: (text: string, tone: 'success' | 'error' | 'info') => void;
   onModalStateChange: (open: boolean) => void;
@@ -43,6 +49,9 @@ export function HomeDashboardView({
   actions,
   family,
   members,
+  criteria,
+  stockItems,
+  onOpenHubTab,
   onOpenFamilyTab,
   onNotify,
   onModalStateChange,
@@ -126,6 +135,46 @@ export function HomeDashboardView({
   );
 
   const inspectedEffective = inspectMember ? resolveEffectiveMemberStatus(inspectMember) : null;
+  const storeItems = getStoreSpotlightItems(stockItems);
+  const requestedCount = stockItems.filter((i) => i.stockState === 'requested').length;
+  const lowCount = stockItems.filter((i) => i.stockState === 'low').length;
+
+  const memberName = (uid: string | null): string | null => {
+    if (!uid) return null;
+    if (uid === user.uid) return 'You';
+    return members.find((m) => m.uid === uid)?.displayName ?? 'Family';
+  };
+
+  const handleStoreRestock = async (item: StockItemDoc) => {
+    setBusy(true);
+    try {
+      await actions.setStockItemState(family.id, item.id, 'in_stock');
+      onNotify(
+        `${item.name} marked ${item.isTrackedStaple ? 'restocked' : 'completed'}.`,
+        'success',
+      );
+    } catch (error) {
+      onNotify(friendlyFirebaseError(error), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStoreClaim = async (item: StockItemDoc) => {
+    setBusy(true);
+    try {
+      const release = item.claimedByUid === user.uid;
+      await actions.claimStockItem(family.id, item.id, !release);
+      onNotify(
+        release ? `Released claim on ${item.name}.` : `You claimed ${item.name}.`,
+        'success',
+      );
+    } catch (error) {
+      onNotify(friendlyFirebaseError(error), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="page-shell">
@@ -194,18 +243,99 @@ export function HomeDashboardView({
           </div>
         </section>
 
-        {/* Contextual Spotlight */}
-        {selfEffective?.label === 'At the Store' && (
-          <section className="invite-banner" role="status" aria-label="Store context tip">
-            <span aria-hidden="true">🛒</span>
-            <div>
-              <strong>At the Store context active</strong>
-              <p>
-                Once Phase 3 ships, low Rations and requested items will automatically highlight right
-                here while you shop.
-              </p>
+        {/* Contextual Store Spotlight / Quick Requests Link */}
+        {selfEffective?.label === 'At the Store' ? (
+          <section className="panel-card store-spotlight-card" aria-labelledby="store-spotlight-heading">
+            <div className="section-header">
+              <div>
+                <h2 id="store-spotlight-heading" className="section-title">
+                  🛒 Shopping list ({storeItems.length} needed)
+                </h2>
+                <p className="section-subtitle">
+                  You are At the Store — check off or claim requested and low items below.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onOpenHubTab('all')}
+              >
+                Full Hub
+              </button>
             </div>
+
+            {storeItems.length > 0 ? (
+              <ul className="spotlight-item-list">
+                {storeItems.slice(0, 6).map((item) => {
+                  const topic = resolveCriteriaDisplay(item.criteriaId, criteria);
+                  const isClaimedByMe = item.claimedByUid === user.uid;
+                  const claimedBy = memberName(item.claimedByUid);
+                  return (
+                    <li key={item.id} className="spotlight-item-row">
+                      <div className="spotlight-item-info">
+                        <div className="spotlight-item-title">
+                          <span aria-hidden="true">{topic.emoji}</span>
+                          <strong>{item.name}</strong>
+                          {item.unitLabel && <span className="stock-unit-label">{item.unitLabel}</span>}
+                          {item.urgency === 'urgent' && (
+                            <span className="pill pill-urgent">⚡ Urgent</span>
+                          )}
+                        </div>
+                        <p className="stock-item-meta">
+                          {item.stockState === 'requested' ? '🔴 Requested' : '🟡 Low'}
+                          {item.requestNote ? ` · ${item.requestNote}` : ''}
+                          {claimedBy ? ` · Claimed by ${claimedBy}` : ''}
+                        </p>
+                      </div>
+                      <div className="button-row">
+                        <button
+                          type="button"
+                          className={
+                            isClaimedByMe ? 'btn btn-secondary btn-sm' : 'btn btn-outline btn-sm'
+                          }
+                          disabled={busy}
+                          onClick={() => void handleStoreClaim(item)}
+                        >
+                          {isClaimedByMe ? '✓ Claimed' : "I'll Get This"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={busy}
+                          onClick={() => void handleStoreRestock(item)}
+                        >
+                          {item.isTrackedStaple ? 'Restocked' : 'Got It'}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="section-subtitle">
+                Everything on the family stock list is currently stocked!
+              </p>
+            )}
           </section>
+        ) : (
+          (requestedCount > 0 || lowCount > 0) && (
+            <section className="invite-banner hub-teaser-banner" aria-label="Stock & requests summary">
+              <span aria-hidden="true">🧺</span>
+              <div className="hub-teaser-text">
+                <strong>
+                  {requestedCount} requested · {lowCount} running low
+                </strong>
+                <p>Open the Hub tab to claim items or add supplies while out.</p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onOpenHubTab('all')}
+              >
+                Open Hub
+              </button>
+            </section>
+          )
         )}
 
         {/* Live Member Status Cards */}
@@ -287,7 +417,8 @@ export function HomeDashboardView({
                       {(eff.etaText || eff.expiresText) && (
                         <p className="status-meta-row">
                           {eff.etaText && <span>⏱ {eff.etaText}</span>}
-                          {eff.expiresText && <span>· {eff.expiresText}</span>}
+                          {eff.etaText && eff.expiresText && <span> · </span>}
+                          {eff.expiresText && <span>{eff.expiresText}</span>}
                         </p>
                       )}
 

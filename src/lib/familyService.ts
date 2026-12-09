@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   orderBy,
   query,
@@ -11,11 +12,14 @@ import {
   setDoc,
   Timestamp,
   updateDoc,
+  where,
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from './firebase';
 import type {
+  CriteriaDoc,
+  CriteriaInput,
   FamilyDoc,
   FamilyMemberDoc,
   InviteCodeDoc,
@@ -23,8 +27,19 @@ import type {
   MemberHolidayInput,
   MemberRole,
   MemberStatusInput,
+  StockItemDoc,
+  StockItemInput,
+  StockState,
+  StockUrgency,
   UserIndexDoc,
 } from '../types/family';
+import {
+  BUILT_IN_CRITERIA_DEFS,
+  mergeStockSnapshots,
+  normalizeParticipantUids,
+  sanitizeHexColor,
+  sortCriteriaList,
+} from './stockHelpers';
 import { generateInviteCode, normalizeInviteCode } from './validation';
 
 const INVITE_TTL_DAYS = 30;
@@ -208,6 +223,7 @@ export async function createFamilyGroup(user: User, rawFamilyName: string): Prom
   });
 
   await batch.commit();
+  await ensureDefaultCriteria(familyRef.id, user.uid);
   return familyRef.id;
 }
 
@@ -360,6 +376,292 @@ export async function renameFamilyGroup(
   }
 
   await batch.commit();
+}
+
+export async function ensureDefaultCriteria(familyId: string, uid: string): Promise<void> {
+  const database = requireDb();
+  const criteriaCol = collection(database, 'families', familyId, 'criteria');
+  const existing = await getDocs(criteriaCol);
+  const existingIds = new Set(existing.docs.map((d) => d.id));
+  const missing = BUILT_IN_CRITERIA_DEFS.filter((def) => !existingIds.has(def.id));
+  if (missing.length === 0) return;
+
+  const batch = writeBatch(database);
+  for (const def of missing) {
+    batch.set(doc(criteriaCol, def.id), {
+      name: def.name,
+      emoji: def.emoji,
+      accentColor: def.accentColor,
+      isBuiltIn: true,
+      archived: false,
+      sortOrder: def.sortOrder,
+      createdByUid: uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+  await batch.commit();
+}
+
+export function subscribeFamilyCriteria(
+  familyId: string,
+  onData: (criteria: CriteriaDoc[]) => void,
+  onError: (err: unknown) => void,
+): Unsubscribe {
+  const database = requireDb();
+  const criteriaCol = collection(database, 'families', familyId, 'criteria');
+  return onSnapshot(
+    criteriaCol,
+    (snapshot) => {
+      const list = snapshot.docs.map((d) => ({
+        ...(d.data() as Omit<CriteriaDoc, 'id'>),
+        id: d.id,
+      }));
+      onData(sortCriteriaList(list));
+    },
+    onError,
+  );
+}
+
+export async function createCriteria(
+  familyId: string,
+  uid: string,
+  input: CriteriaInput,
+  sortOrder = 100,
+): Promise<string> {
+  const database = requireDb();
+  const name = input.name.trim().slice(0, 40);
+  if (!name) throw new Error('Topic name is required.');
+
+  const criteriaRef = doc(collection(database, 'families', familyId, 'criteria'));
+  await setDoc(criteriaRef, {
+    name,
+    emoji: input.emoji.trim().slice(0, 8) || '📌',
+    accentColor: sanitizeHexColor(input.accentColor),
+    isBuiltIn: false,
+    archived: false,
+    sortOrder: Math.max(0, Math.min(10_000, Math.round(sortOrder))),
+    createdByUid: uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  return criteriaRef.id;
+}
+
+export async function updateCriteria(
+  familyId: string,
+  criteriaId: string,
+  updates: Partial<CriteriaInput> & { archived?: boolean },
+): Promise<void> {
+  const database = requireDb();
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (updates.name !== undefined) {
+    const trimmed = updates.name.trim().slice(0, 40);
+    if (!trimmed) throw new Error('Topic name cannot be empty.');
+    payload.name = trimmed;
+  }
+  if (updates.emoji !== undefined) {
+    payload.emoji = updates.emoji.trim().slice(0, 8) || '📌';
+  }
+  if (updates.accentColor !== undefined) {
+    payload.accentColor = sanitizeHexColor(updates.accentColor);
+  }
+  if (updates.archived !== undefined) {
+    payload.archived = Boolean(updates.archived);
+  }
+
+  await updateDoc(doc(database, 'families', familyId, 'criteria', criteriaId), payload);
+}
+
+// Dual real-time onSnapshot listeners keep family-shared and personal/private stock items synced offline and live across phones.
+export function subscribeFamilyStockItems(
+  familyId: string,
+  uid: string,
+  onData: (items: StockItemDoc[]) => void,
+  onError: (err: unknown) => void,
+): Unsubscribe {
+  const database = requireDb();
+  const itemsCol = collection(database, 'families', familyId, 'stockItems');
+
+  let familyItems: StockItemDoc[] = [];
+  let privateItems: StockItemDoc[] = [];
+
+  const emit = () => {
+    onData(mergeStockSnapshots(familyItems, privateItems));
+  };
+
+  const unsubFamily = onSnapshot(
+    query(itemsCol, where('visibility', '==', 'family')),
+    (snapshot) => {
+      familyItems = snapshot.docs.map((d) => ({
+        ...(d.data() as Omit<StockItemDoc, 'id'>),
+        id: d.id,
+      }));
+      emit();
+    },
+    onError,
+  );
+
+  const unsubPrivate = onSnapshot(
+    query(
+      itemsCol,
+      where('visibility', '==', 'private'),
+      where('participantUids', 'array-contains', uid),
+    ),
+    (snapshot) => {
+      privateItems = snapshot.docs.map((d) => ({
+        ...(d.data() as Omit<StockItemDoc, 'id'>),
+        id: d.id,
+      }));
+      emit();
+    },
+    onError,
+  );
+
+  return () => {
+    unsubFamily();
+    unsubPrivate();
+  };
+}
+
+export async function createStockItem(
+  familyId: string,
+  uid: string,
+  input: StockItemInput,
+): Promise<string> {
+  const database = requireDb();
+  const name = input.name.trim().slice(0, 80);
+  if (!name) throw new Error('Item name is required.');
+
+  const itemRef = doc(collection(database, 'families', familyId, 'stockItems'));
+  const unitLabel = input.unitLabel?.trim().slice(0, 40) || null;
+  const requestNote = input.requestNote?.trim().slice(0, 140) || null;
+  const participants = normalizeParticipantUids(input.visibility, uid, input.participantUids);
+  const isRequested = input.stockState === 'requested';
+  const isStocked = input.stockState === 'in_stock';
+
+  await setDoc(itemRef, {
+    name,
+    criteriaId: input.criteriaId.trim().slice(0, 64) || 'general',
+    visibility: input.visibility,
+    participantUids: participants,
+    stockState: input.stockState,
+    unitLabel,
+    requestNote: isStocked ? null : requestNote,
+    urgency: isStocked ? 'normal' : input.urgency,
+    isTrackedStaple: Boolean(input.isTrackedStaple),
+    requestedByUid: isRequested ? uid : null,
+    claimedByUid: null,
+    lastRestockedByUid: isStocked ? uid : null,
+    lastRestockedAt: isStocked ? serverTimestamp() : null,
+    createdByUid: uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  return itemRef.id;
+}
+
+export async function updateStockItemDetails(
+  familyId: string,
+  uid: string,
+  itemId: string,
+  input: StockItemInput,
+): Promise<void> {
+  const database = requireDb();
+  const name = input.name.trim().slice(0, 80);
+  if (!name) throw new Error('Item name cannot be empty.');
+
+  const unitLabel = input.unitLabel?.trim().slice(0, 40) || null;
+  const requestNote = input.requestNote?.trim().slice(0, 140) || null;
+  const participants = normalizeParticipantUids(input.visibility, uid, input.participantUids);
+  const isStocked = input.stockState === 'in_stock';
+
+  const payload: Record<string, unknown> = {
+    name,
+    criteriaId: input.criteriaId.trim().slice(0, 64) || 'general',
+    visibility: input.visibility,
+    participantUids: participants,
+    stockState: input.stockState,
+    unitLabel,
+    requestNote: isStocked ? null : requestNote,
+    urgency: isStocked ? 'normal' : input.urgency,
+    isTrackedStaple: Boolean(input.isTrackedStaple),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (input.stockState === 'requested') {
+    payload.requestedByUid = uid;
+  } else if (isStocked) {
+    payload.requestedByUid = null;
+    payload.claimedByUid = null;
+    payload.lastRestockedByUid = uid;
+    payload.lastRestockedAt = serverTimestamp();
+  }
+
+  await updateDoc(doc(database, 'families', familyId, 'stockItems', itemId), payload);
+}
+
+export async function setStockItemState(
+  familyId: string,
+  uid: string,
+  itemId: string,
+  nextState: StockState,
+  options?: { urgency?: StockUrgency; note?: string | null },
+): Promise<void> {
+  const database = requireDb();
+  const payload: Record<string, unknown> = {
+    stockState: nextState,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (nextState === 'requested') {
+    payload.requestedByUid = uid;
+    if (options?.urgency) {
+      payload.urgency = options.urgency;
+    }
+    if (options?.note !== undefined) {
+      payload.requestNote = options.note?.trim().slice(0, 140) || null;
+    }
+  } else if (nextState === 'low') {
+    payload.requestedByUid = null;
+    if (options?.urgency) {
+      payload.urgency = options.urgency;
+    }
+    if (options?.note !== undefined) {
+      payload.requestNote = options.note?.trim().slice(0, 140) || null;
+    }
+  } else {
+    payload.requestedByUid = null;
+    payload.claimedByUid = null;
+    payload.requestNote = null;
+    payload.urgency = 'normal';
+    payload.lastRestockedByUid = uid;
+    payload.lastRestockedAt = serverTimestamp();
+  }
+
+  await updateDoc(doc(database, 'families', familyId, 'stockItems', itemId), payload);
+}
+
+export async function claimStockItem(
+  familyId: string,
+  uid: string,
+  itemId: string,
+  claimed: boolean,
+): Promise<void> {
+  const database = requireDb();
+  await updateDoc(doc(database, 'families', familyId, 'stockItems', itemId), {
+    claimedByUid: claimed ? uid : null,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function deleteStockItem(familyId: string, itemId: string): Promise<void> {
+  const database = requireDb();
+  await deleteDoc(doc(database, 'families', familyId, 'stockItems', itemId));
 }
 
 export async function updateMyStatus(

@@ -88,3 +88,60 @@ export interface InvitePreview {
   active: boolean;
   expired: boolean;
 }
+
+export type StockState = 'in_stock' | 'low' | 'requested';
+
+export type StockUrgency = 'normal' | 'urgent';
+
+export type ItemVisibility = 'family' | 'private';
+
+export interface CriteriaDoc {
+  id: string;
+  name: string;
+  emoji: string;
+  accentColor: string;
+  isBuiltIn: boolean;
+  archived: boolean;
+  sortOrder: number;
+  createdByUid: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface CriteriaInput {
+  name: string;
+  emoji: string;
+  accentColor: string;
+}
+
+export interface StockItemDoc {
+  id: string;
+  name: string;
+  criteriaId: string;
+  visibility: ItemVisibility;
+  participantUids: string[];
+  stockState: StockState;
+  unitLabel: string | null;
+  requestNote: string | null;
+  urgency: StockUrgency;
+  isTrackedStaple: boolean;
+  requestedByUid: string | null;
+  claimedByUid: string | null;
+  lastRestockedByUid: string | null;
+  lastRestockedAt: Timestamp | null;
+  createdByUid: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface StockItemInput {
+  name: string;
+  criteriaId: string;
+  visibility: ItemVisibility;
+  participantUids: string[];
+  stockState: StockState;
+  unitLabel: string | null;
+  requestNote: string | null;
+  urgency: StockUrgency;
+  isTrackedStaple: boolean;
+}

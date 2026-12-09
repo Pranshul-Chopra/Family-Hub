@@ -1,16 +1,30 @@
 import type { Timestamp } from 'firebase/firestore';
 import type {
   AvailabilityState,
+  CriteriaDoc,
+  CriteriaInput,
   FamilyDoc,
   FamilyMemberDoc,
   InviteCodeDoc,
   InvitePreview,
+  ItemVisibility,
   MemberHolidayInput,
   MemberRole,
   MemberStatusInput,
+  StockItemDoc,
+  StockItemInput,
+  StockState,
+  StockUrgency,
   UserIndexDoc,
 } from '../types/family.ts';
 import { addDaysToCalendarDate, getTodayCalendarDate } from './statusHelpers.ts';
+import {
+  BUILT_IN_CRITERIA_DEFS,
+  normalizeParticipantUids,
+  sanitizeHexColor,
+  sortCriteriaList,
+  sortStockItemsForHub,
+} from './stockHelpers.ts';
 import { generateInviteCode, normalizeInviteCode } from './validation.ts';
 
 function fakeTimestamp(ms: number): Timestamp {
@@ -104,6 +118,39 @@ interface StoredMember {
   holiday?: StoredHoliday | null;
 }
 
+interface StoredCriteria {
+  id: string;
+  name: string;
+  emoji: string;
+  accentColor: string;
+  isBuiltIn: boolean;
+  archived: boolean;
+  sortOrder: number;
+  createdByUid: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+interface StoredStockItem {
+  id: string;
+  name: string;
+  criteriaId: string;
+  visibility: ItemVisibility;
+  participantUids: string[];
+  stockState: StockState;
+  unitLabel: string | null;
+  requestNote: string | null;
+  urgency: StockUrgency;
+  isTrackedStaple: boolean;
+  requestedByUid: string | null;
+  claimedByUid: string | null;
+  lastRestockedByUid: string | null;
+  lastRestockedMs: number | null;
+  createdByUid: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
 interface StoredFamily {
   id: string;
   name: string;
@@ -112,6 +159,8 @@ interface StoredFamily {
   createdMs: number;
   updatedMs: number;
   members: Record<string, StoredMember>;
+  criteria?: Record<string, StoredCriteria>;
+  stockItems?: Record<string, StoredStockItem>;
 }
 
 interface StoredInvite {
@@ -130,7 +179,7 @@ export interface DemoDatabaseState {
   users: Record<string, { activeFamilyId: string | null; updatedMs: number }>;
 }
 
-const STORAGE_KEY = 'familyHub_demoState_v2';
+const STORAGE_KEY = 'familyHub_demoState_v3';
 const CHANNEL_NAME = 'family-hub-demo-sync';
 const INVITE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -235,6 +284,208 @@ export function createSeededDemoState(nowMs = Date.now()): DemoDatabaseState {
 
   users.demo_guest = { activeFamilyId: null, updatedMs: nowMs };
 
+  const criteria: Record<string, StoredCriteria> = {};
+  for (const def of BUILT_IN_CRITERIA_DEFS) {
+    criteria[def.id] = {
+      id: def.id,
+      name: def.name,
+      emoji: def.emoji,
+      accentColor: def.accentColor,
+      isBuiltIn: true,
+      archived: false,
+      sortOrder: def.sortOrder,
+      createdByUid: 'demo_dad',
+      createdMs: nowMs - 86_400_000,
+      updatedMs: nowMs - 86_400_000,
+    };
+  }
+  criteria.pets = {
+    id: 'pets',
+    name: 'Pets',
+    emoji: '🐾',
+    accentColor: '#15803d',
+    isBuiltIn: false,
+    archived: false,
+    sortOrder: 70,
+    createdByUid: 'demo_mom',
+    createdMs: nowMs - 43_200_000,
+    updatedMs: nowMs - 43_200_000,
+  };
+
+  const stockItems: Record<string, StoredStockItem> = {
+    item_milk: {
+      id: 'item_milk',
+      name: 'Whole Milk',
+      criteriaId: 'rations',
+      visibility: 'family',
+      participantUids: [],
+      stockState: 'requested',
+      unitLabel: '2L carton',
+      requestNote: 'Full cream for breakfast',
+      urgency: 'urgent',
+      isTrackedStaple: true,
+      requestedByUid: 'demo_mom',
+      claimedByUid: null,
+      lastRestockedByUid: 'demo_dad',
+      lastRestockedMs: nowMs - 259_200_000,
+      createdByUid: 'demo_mom',
+      createdMs: nowMs - 600_000_000,
+      updatedMs: nowMs - 120_000,
+    },
+    item_rice: {
+      id: 'item_rice',
+      name: 'Basmati Rice',
+      criteriaId: 'rations',
+      visibility: 'family',
+      participantUids: [],
+      stockState: 'low',
+      unitLabel: '5 kg bag',
+      requestNote: 'Bottom of pantry bin',
+      urgency: 'normal',
+      isTrackedStaple: true,
+      requestedByUid: null,
+      claimedByUid: 'demo_mom',
+      lastRestockedByUid: 'demo_dad',
+      lastRestockedMs: nowMs - 1_200_000_000,
+      createdByUid: 'demo_dad',
+      createdMs: nowMs - 1_500_000_000,
+      updatedMs: nowMs - 240_000,
+    },
+    item_meds: {
+      id: 'item_meds',
+      name: 'Paracetamol 500mg',
+      criteriaId: 'health',
+      visibility: 'family',
+      participantUids: [],
+      stockState: 'requested',
+      unitLabel: '2 strips',
+      requestNote: 'Medicine box almost empty',
+      urgency: 'urgent',
+      isTrackedStaple: true,
+      requestedByUid: 'demo_dad',
+      claimedByUid: null,
+      lastRestockedByUid: 'demo_mom',
+      lastRestockedMs: nowMs - 864_000_000,
+      createdByUid: 'demo_dad',
+      createdMs: nowMs - 900_000_000,
+      updatedMs: nowMs - 180_000,
+    },
+    item_paper: {
+      id: 'item_paper',
+      name: 'A4 Printer Paper',
+      criteriaId: 'business',
+      visibility: 'family',
+      participantUids: [],
+      stockState: 'requested',
+      unitLabel: '1 ream',
+      requestNote: 'Needed for client invoices',
+      urgency: 'normal',
+      isTrackedStaple: true,
+      requestedByUid: 'demo_dad',
+      claimedByUid: 'demo_alex',
+      lastRestockedByUid: 'demo_dad',
+      lastRestockedMs: nowMs - 600_000_000,
+      createdByUid: 'demo_dad',
+      createdMs: nowMs - 700_000_000,
+      updatedMs: nowMs - 360_000,
+    },
+    item_torch: {
+      id: 'item_torch',
+      name: 'AA Camp Torch Batteries',
+      criteriaId: 'holiday',
+      visibility: 'family',
+      participantUids: [],
+      stockState: 'requested',
+      unitLabel: '4 pack',
+      requestNote: "For Maya's camp bag",
+      urgency: 'normal',
+      isTrackedStaple: false,
+      requestedByUid: 'demo_maya',
+      claimedByUid: null,
+      lastRestockedByUid: null,
+      lastRestockedMs: null,
+      createdByUid: 'demo_maya',
+      createdMs: nowMs - 500_000,
+      updatedMs: nowMs - 300_000,
+    },
+    item_pet_treats: {
+      id: 'item_pet_treats',
+      name: 'Dog Chew Treats',
+      criteriaId: 'pets',
+      visibility: 'family',
+      participantUids: [],
+      stockState: 'low',
+      unitLabel: '1 pouch',
+      requestNote: 'About 3 left in jar',
+      urgency: 'normal',
+      isTrackedStaple: true,
+      requestedByUid: null,
+      claimedByUid: null,
+      lastRestockedByUid: 'demo_alex',
+      lastRestockedMs: nowMs - 400_000_000,
+      createdByUid: 'demo_mom',
+      createdMs: nowMs - 500_000_000,
+      updatedMs: nowMs - 450_000,
+    },
+    item_oil: {
+      id: 'item_oil',
+      name: 'Olive Oil',
+      criteriaId: 'rations',
+      visibility: 'family',
+      participantUids: [],
+      stockState: 'in_stock',
+      unitLabel: '1L bottle',
+      requestNote: null,
+      urgency: 'normal',
+      isTrackedStaple: true,
+      requestedByUid: null,
+      claimedByUid: null,
+      lastRestockedByUid: 'demo_mom',
+      lastRestockedMs: nowMs - 172_800_000,
+      createdByUid: 'demo_mom',
+      createdMs: nowMs - 1_000_000_000,
+      updatedMs: nowMs - 172_800_000,
+    },
+    item_dishwasher: {
+      id: 'item_dishwasher',
+      name: 'Dishwasher Tablets',
+      criteriaId: 'rations',
+      visibility: 'family',
+      participantUids: [],
+      stockState: 'in_stock',
+      unitLabel: '30 count',
+      requestNote: null,
+      urgency: 'normal',
+      isTrackedStaple: true,
+      requestedByUid: null,
+      claimedByUid: null,
+      lastRestockedByUid: 'demo_dad',
+      lastRestockedMs: nowMs - 86_400_000,
+      createdByUid: 'demo_dad',
+      createdMs: nowMs - 900_000_000,
+      updatedMs: nowMs - 86_400_000,
+    },
+    item_private_dad: {
+      id: 'item_private_dad',
+      name: 'Personal Razor Blades',
+      criteriaId: 'health',
+      visibility: 'private',
+      participantUids: ['demo_dad'],
+      stockState: 'requested',
+      unitLabel: '4 pack',
+      requestNote: 'Private reminder for chemist stop',
+      urgency: 'normal',
+      isTrackedStaple: true,
+      requestedByUid: 'demo_dad',
+      claimedByUid: null,
+      lastRestockedByUid: 'demo_dad',
+      lastRestockedMs: nowMs - 600_000_000,
+      createdByUid: 'demo_dad',
+      createdMs: nowMs - 700_000_000,
+      updatedMs: nowMs - 500_000,
+    },
+  };
+
   return {
     families: {
       [familyId]: {
@@ -245,6 +496,8 @@ export function createSeededDemoState(nowMs = Date.now()): DemoDatabaseState {
         createdMs: nowMs - 86_400_000,
         updatedMs: nowMs,
         members,
+        criteria,
+        stockItems,
       },
     },
     inviteCodes: {
@@ -349,14 +602,20 @@ export function getDemoUserIndex(uid: string): UserIndexDoc {
 export function getDemoFamilySnapshot(
   familyId: string,
   viewerUid: string,
-): { family: (FamilyDoc & { id: string }) | null; members: FamilyMemberDoc[]; denied: boolean } {
+): {
+  family: (FamilyDoc & { id: string }) | null;
+  members: FamilyMemberDoc[];
+  criteria: CriteriaDoc[];
+  stockItems: StockItemDoc[];
+  denied: boolean;
+} {
   const state = readDemoState();
   const fam = state.families[familyId];
   if (!fam) {
-    return { family: null, members: [], denied: false };
+    return { family: null, members: [], criteria: [], stockItems: [], denied: false };
   }
   if (!fam.members[viewerUid]) {
-    return { family: null, members: [], denied: true };
+    return { family: null, members: [], criteria: [], stockItems: [], denied: true };
   }
 
   const members = Object.values(fam.members)
@@ -399,6 +658,49 @@ export function getDemoFamilySnapshot(
       }),
     );
 
+  const criteria = sortCriteriaList(
+    Object.values(fam.criteria ?? {}).map(
+      (c): CriteriaDoc => ({
+        id: c.id,
+        name: c.name,
+        emoji: c.emoji,
+        accentColor: c.accentColor,
+        isBuiltIn: c.isBuiltIn,
+        archived: c.archived,
+        sortOrder: c.sortOrder,
+        createdByUid: c.createdByUid,
+        createdAt: fakeTimestamp(c.createdMs),
+        updatedAt: fakeTimestamp(c.updatedMs),
+      }),
+    ),
+  );
+
+  const stockItems = sortStockItemsForHub(
+    Object.values(fam.stockItems ?? {})
+      .filter((item) => item.visibility === 'family' || item.participantUids.includes(viewerUid))
+      .map(
+        (item): StockItemDoc => ({
+          id: item.id,
+          name: item.name,
+          criteriaId: item.criteriaId,
+          visibility: item.visibility,
+          participantUids: [...item.participantUids],
+          stockState: item.stockState,
+          unitLabel: item.unitLabel,
+          requestNote: item.requestNote,
+          urgency: item.urgency,
+          isTrackedStaple: item.isTrackedStaple,
+          requestedByUid: item.requestedByUid,
+          claimedByUid: item.claimedByUid,
+          lastRestockedByUid: item.lastRestockedByUid,
+          lastRestockedAt: item.lastRestockedMs ? fakeTimestamp(item.lastRestockedMs) : null,
+          createdByUid: item.createdByUid,
+          createdAt: fakeTimestamp(item.createdMs),
+          updatedAt: fakeTimestamp(item.updatedMs),
+        }),
+      ),
+  );
+
   return {
     family: {
       id: fam.id,
@@ -409,6 +711,8 @@ export function getDemoFamilySnapshot(
       updatedAt: fakeTimestamp(fam.updatedMs),
     },
     members,
+    criteria,
+    stockItems,
     denied: false,
   };
 }
@@ -437,6 +741,22 @@ export function demoCreateFamilyGroup(persona: DemoPersona, rawName: string): st
   const code = generateInviteCode();
   const state = readDemoState();
 
+  const defaultCriteria: Record<string, StoredCriteria> = {};
+  for (const def of BUILT_IN_CRITERIA_DEFS) {
+    defaultCriteria[def.id] = {
+      id: def.id,
+      name: def.name,
+      emoji: def.emoji,
+      accentColor: def.accentColor,
+      isBuiltIn: true,
+      archived: false,
+      sortOrder: def.sortOrder,
+      createdByUid: persona.uid,
+      createdMs: now,
+      updatedMs: now,
+    };
+  }
+
   state.families[familyId] = {
     id: familyId,
     name,
@@ -444,6 +764,8 @@ export function demoCreateFamilyGroup(persona: DemoPersona, rawName: string): st
     activeInviteCode: code,
     createdMs: now,
     updatedMs: now,
+    criteria: defaultCriteria,
+    stockItems: {},
     members: {
       [persona.uid]: {
         uid: persona.uid,
@@ -665,6 +987,226 @@ export function demoUpdateMyHoliday(
   };
   fam.members[uid].lastSeenMs = nowMs;
   fam.members[uid].updatedMs = nowMs;
+  writeDemoState(state);
+}
+
+export function demoEnsureDefaultCriteria(familyId: string, uid: string): void {
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  if (!fam) return;
+  const criteria = fam.criteria ?? {};
+  const nowMs = Date.now();
+  let changed = false;
+  for (const def of BUILT_IN_CRITERIA_DEFS) {
+    if (!criteria[def.id]) {
+      criteria[def.id] = {
+        id: def.id,
+        name: def.name,
+        emoji: def.emoji,
+        accentColor: def.accentColor,
+        isBuiltIn: true,
+        archived: false,
+        sortOrder: def.sortOrder,
+        createdByUid: uid,
+        createdMs: nowMs,
+        updatedMs: nowMs,
+      };
+      changed = true;
+    }
+  }
+  fam.criteria = criteria;
+  if (changed) writeDemoState(state);
+}
+
+export function demoCreateCriteria(
+  familyId: string,
+  uid: string,
+  input: CriteriaInput,
+  sortOrder = 100,
+): string {
+  const name = input.name.trim().slice(0, 40);
+  if (!name) throw new Error('Topic name is required.');
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  if (!fam) throw new Error('Family group not found.');
+  const criteria = fam.criteria ?? {};
+  const nowMs = Date.now();
+  const id = `crit_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  criteria[id] = {
+    id,
+    name,
+    emoji: input.emoji.trim().slice(0, 8) || '📌',
+    accentColor: sanitizeHexColor(input.accentColor),
+    isBuiltIn: false,
+    archived: false,
+    sortOrder: Math.max(0, Math.min(10_000, Math.round(sortOrder))),
+    createdByUid: uid,
+    createdMs: nowMs,
+    updatedMs: nowMs,
+  };
+  fam.criteria = criteria;
+  writeDemoState(state);
+  return id;
+}
+
+export function demoUpdateCriteria(
+  familyId: string,
+  criteriaId: string,
+  updates: Partial<CriteriaInput> & { archived?: boolean },
+): void {
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  if (!fam || !fam.criteria?.[criteriaId]) return;
+  const target = fam.criteria[criteriaId];
+  if (updates.name !== undefined) {
+    const trimmed = updates.name.trim().slice(0, 40);
+    if (!trimmed) throw new Error('Topic name cannot be empty.');
+    target.name = trimmed;
+  }
+  if (updates.emoji !== undefined) {
+    target.emoji = updates.emoji.trim().slice(0, 8) || '📌';
+  }
+  if (updates.accentColor !== undefined) {
+    target.accentColor = sanitizeHexColor(updates.accentColor);
+  }
+  if (updates.archived !== undefined) {
+    target.archived = Boolean(updates.archived);
+  }
+  target.updatedMs = Date.now();
+  writeDemoState(state);
+}
+
+export function demoCreateStockItem(
+  familyId: string,
+  uid: string,
+  input: StockItemInput,
+): string {
+  const name = input.name.trim().slice(0, 80);
+  if (!name) throw new Error('Item name is required.');
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  if (!fam) throw new Error('Family group not found.');
+  const stockItems = fam.stockItems ?? {};
+  const nowMs = Date.now();
+  const id = `item_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const isStocked = input.stockState === 'in_stock';
+
+  stockItems[id] = {
+    id,
+    name,
+    criteriaId: input.criteriaId.trim().slice(0, 64) || 'general',
+    visibility: input.visibility,
+    participantUids: normalizeParticipantUids(input.visibility, uid, input.participantUids),
+    stockState: input.stockState,
+    unitLabel: input.unitLabel?.trim().slice(0, 40) || null,
+    requestNote: isStocked ? null : input.requestNote?.trim().slice(0, 140) || null,
+    urgency: isStocked ? 'normal' : input.urgency,
+    isTrackedStaple: Boolean(input.isTrackedStaple),
+    requestedByUid: input.stockState === 'requested' ? uid : null,
+    claimedByUid: null,
+    lastRestockedByUid: isStocked ? uid : null,
+    lastRestockedMs: isStocked ? nowMs : null,
+    createdByUid: uid,
+    createdMs: nowMs,
+    updatedMs: nowMs,
+  };
+  fam.stockItems = stockItems;
+  writeDemoState(state);
+  return id;
+}
+
+export function demoUpdateStockItemDetails(
+  familyId: string,
+  uid: string,
+  itemId: string,
+  input: StockItemInput,
+): void {
+  const name = input.name.trim().slice(0, 80);
+  if (!name) throw new Error('Item name cannot be empty.');
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  const item = fam?.stockItems?.[itemId];
+  if (!fam || !item) return;
+
+  const nowMs = Date.now();
+  const isStocked = input.stockState === 'in_stock';
+
+  item.name = name;
+  item.criteriaId = input.criteriaId.trim().slice(0, 64) || 'general';
+  item.visibility = input.visibility;
+  item.participantUids = normalizeParticipantUids(input.visibility, uid, input.participantUids);
+  item.stockState = input.stockState;
+  item.unitLabel = input.unitLabel?.trim().slice(0, 40) || null;
+  item.requestNote = isStocked ? null : input.requestNote?.trim().slice(0, 140) || null;
+  item.urgency = isStocked ? 'normal' : input.urgency;
+  item.isTrackedStaple = Boolean(input.isTrackedStaple);
+  item.updatedMs = nowMs;
+
+  if (input.stockState === 'requested') {
+    item.requestedByUid = uid;
+  } else if (isStocked) {
+    item.requestedByUid = null;
+    item.claimedByUid = null;
+    item.lastRestockedByUid = uid;
+    item.lastRestockedMs = nowMs;
+  }
+  writeDemoState(state);
+}
+
+export function demoSetStockItemState(
+  familyId: string,
+  uid: string,
+  itemId: string,
+  nextState: StockState,
+  options?: { urgency?: StockUrgency; note?: string | null },
+): void {
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  const item = fam?.stockItems?.[itemId];
+  if (!fam || !item) return;
+  const nowMs = Date.now();
+  item.stockState = nextState;
+  item.updatedMs = nowMs;
+
+  if (nextState === 'requested') {
+    item.requestedByUid = uid;
+    if (options?.urgency) item.urgency = options.urgency;
+    if (options?.note !== undefined) item.requestNote = options.note?.trim().slice(0, 140) || null;
+  } else if (nextState === 'low') {
+    item.requestedByUid = null;
+    if (options?.urgency) item.urgency = options.urgency;
+    if (options?.note !== undefined) item.requestNote = options.note?.trim().slice(0, 140) || null;
+  } else {
+    item.requestedByUid = null;
+    item.claimedByUid = null;
+    item.requestNote = null;
+    item.urgency = 'normal';
+    item.lastRestockedByUid = uid;
+    item.lastRestockedMs = nowMs;
+  }
+  writeDemoState(state);
+}
+
+export function demoClaimStockItem(
+  familyId: string,
+  uid: string,
+  itemId: string,
+  claimed: boolean,
+): void {
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  const item = fam?.stockItems?.[itemId];
+  if (!fam || !item) return;
+  item.claimedByUid = claimed ? uid : null;
+  item.updatedMs = Date.now();
+  writeDemoState(state);
+}
+
+export function demoDeleteStockItem(familyId: string, itemId: string): void {
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  if (!fam?.stockItems?.[itemId]) return;
+  delete fam.stockItems[itemId];
   writeDemoState(state);
 }
 

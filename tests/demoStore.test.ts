@@ -4,12 +4,16 @@ import {
   createEmptyDemoState,
   createSeededDemoState,
   DEMO_PERSONAS,
+  demoClaimStockItem,
+  demoCreateCriteria,
   demoCreateFamilyGroup,
+  demoCreateStockItem,
   demoJoinFamilyWithCode,
   demoLeaveFamilyGroup,
   demoLookupInviteCode,
   demoRemoveFamilyMember,
   demoResetInviteLink,
+  demoSetStockItemState,
   getDemoFamilySnapshot,
   resetDemoState,
 } from '../src/lib/demoStore.ts';
@@ -56,4 +60,49 @@ test('demo create and last-member exit cleans up empty family', () => {
   demoLeaveFamilyGroup(famId, creator.uid);
   const afterLeave = getDemoFamilySnapshot(famId, creator.uid);
   assert.equal(afterLeave.family, null);
+});
+
+test('demo criteria and stock items enforce private visibility isolation and state transitions', () => {
+  resetDemoState('seeded');
+  const famId = 'demo_fam_chopra';
+
+  const dadSnap = getDemoFamilySnapshot(famId, 'demo_dad');
+  const momSnap = getDemoFamilySnapshot(famId, 'demo_mom');
+  assert.ok(dadSnap.criteria.length >= 6);
+  assert.ok(dadSnap.stockItems.some((item) => item.id === 'item_private_dad'));
+  assert.equal(
+    momSnap.stockItems.some((item) => item.id === 'item_private_dad'),
+    false,
+  );
+
+  const carId = demoCreateCriteria(famId, 'demo_dad', {
+    name: 'Car & Fuel',
+    emoji: '🚗',
+    accentColor: '#1d4ed8',
+  });
+  const washerId = demoCreateStockItem(famId, 'demo_dad', {
+    name: 'Windshield Fluid',
+    criteriaId: carId,
+    visibility: 'family',
+    participantUids: [],
+    stockState: 'requested',
+    unitLabel: '1 bottle',
+    requestNote: 'Halfords or petrol pump',
+    urgency: 'urgent',
+    isTrackedStaple: true,
+  });
+
+  demoClaimStockItem(famId, 'demo_alex', washerId, true);
+  let alexSnap = getDemoFamilySnapshot(famId, 'demo_alex');
+  const claimed = alexSnap.stockItems.find((i) => i.id === washerId);
+  assert.equal(claimed?.claimedByUid, 'demo_alex');
+  assert.equal(claimed?.stockState, 'requested');
+
+  demoSetStockItemState(famId, 'demo_alex', washerId, 'in_stock');
+  alexSnap = getDemoFamilySnapshot(famId, 'demo_alex');
+  const restocked = alexSnap.stockItems.find((i) => i.id === washerId);
+  assert.equal(restocked?.stockState, 'in_stock');
+  assert.equal(restocked?.claimedByUid, null);
+  assert.equal(restocked?.requestedByUid, null);
+  assert.equal(restocked?.lastRestockedByUid, 'demo_alex');
 });

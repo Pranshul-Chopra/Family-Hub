@@ -10,9 +10,12 @@ import {
 import { auth, googleProvider, isFirebaseConfigured } from './lib/firebase';
 import {
   clearActiveFamily,
+  ensureDefaultCriteria,
   ensureUserIndex,
   subscribeFamily,
+  subscribeFamilyCriteria,
   subscribeFamilyMembers,
+  subscribeFamilyStockItems,
   subscribeUserIndex,
   touchDevicePresence,
 } from './lib/familyService';
@@ -38,12 +41,19 @@ import {
 } from './lib/validation';
 import type { VersionManifest } from './lib/versioning';
 import { useAutoUpdate } from './hooks/useAutoUpdate';
-import type { FamilyDoc, FamilyMemberDoc, UserIndexDoc } from './types/family';
+import type {
+  CriteriaDoc,
+  FamilyDoc,
+  FamilyMemberDoc,
+  StockItemDoc,
+  UserIndexDoc,
+} from './types/family';
 import { AppNav, type AppTab } from './components/AppNav';
 import { ComingSoonTabView } from './components/ComingSoonTabView';
 import { DemoBar } from './components/DemoBar';
 import { FamilyGroupView } from './components/FamilyGroupView';
 import { HomeDashboardView } from './components/HomeDashboardView';
+import { HubWorkspaceView } from './components/HubWorkspaceView';
 import { OnboardingView } from './components/OnboardingView';
 import { SignInView } from './components/SignInView';
 import { ToastRegion, type ToastMessage } from './components/ToastRegion';
@@ -70,9 +80,12 @@ export function App() {
   const [userIndex, setUserIndex] = useState<UserIndexDoc | null>(null);
   const [family, setFamily] = useState<(FamilyDoc & { id: string }) | null>(null);
   const [members, setMembers] = useState<FamilyMemberDoc[]>([]);
+  const [criteria, setCriteria] = useState<CriteriaDoc[]>([]);
+  const [stockItems, setStockItems] = useState<StockItemDoc[]>([]);
   const [loadingGroup, setLoadingGroup] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [hubCriteriaFilter, setHubCriteriaFilter] = useState<string>('all');
   const [demoUid, setDemoUid] = useState<string | null>(getInitialDemoUid);
   const [demoTick, setDemoTick] = useState(0);
   const [simulatedUpdate, setSimulatedUpdate] = useState<VersionManifest | null>(null);
@@ -94,6 +107,7 @@ export function App() {
   const [modalOpen, setModalOpen] = useState(false);
   const nextToastIdRef = useRef(1);
   const lastPresenceAtRef = useRef(0);
+  const seededCriteriaFamilyRef = useRef<string | null>(null);
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
@@ -149,6 +163,8 @@ export function App() {
         setUserIndex(null);
         setFamily(null);
         setMembers([]);
+        setCriteria([]);
+        setStockItems([]);
         return;
       }
 
@@ -183,6 +199,8 @@ export function App() {
       if (!isDemoMode) {
         setFamily(null);
         setMembers([]);
+        setCriteria([]);
+        setStockItems([]);
         setLoadingGroup(false);
       }
       return;
@@ -195,6 +213,8 @@ export function App() {
       if (cancelled) return;
       setFamily(null);
       setMembers([]);
+      setCriteria([]);
+      setStockItems([]);
       setLoadingGroup(false);
       try {
         await clearActiveFamily(user.uid);
@@ -251,10 +271,39 @@ export function App() {
       },
     );
 
+    const unsubCriteria = subscribeFamilyCriteria(
+      activeFamilyId,
+      (nextCriteria) => {
+        if (cancelled) return;
+        setCriteria(nextCriteria);
+        if (nextCriteria.length === 0 && seededCriteriaFamilyRef.current !== activeFamilyId) {
+          seededCriteriaFamilyRef.current = activeFamilyId;
+          void ensureDefaultCriteria(activeFamilyId, user.uid).catch(() => {});
+        }
+      },
+      (err) => {
+        notify(friendlyFirebaseError(err), 'error');
+      },
+    );
+
+    const unsubStockItems = subscribeFamilyStockItems(
+      activeFamilyId,
+      user.uid,
+      (nextItems) => {
+        if (cancelled) return;
+        setStockItems(nextItems);
+      },
+      (err) => {
+        notify(friendlyFirebaseError(err), 'error');
+      },
+    );
+
     return () => {
       cancelled = true;
       unsubFamily();
       unsubMembers();
+      unsubCriteria();
+      unsubStockItems();
     };
   }, [activeFamilyId, isDemoMode, notify, user]);
 
@@ -287,7 +336,14 @@ export function App() {
     void demoTick;
     const uIndex = getDemoUserIndex(activeDemoPersona.uid);
     if (!uIndex.activeFamilyId) {
-      return { userIndex: uIndex, family: null, members: [] as FamilyMemberDoc[], denied: false };
+      return {
+        userIndex: uIndex,
+        family: null,
+        members: [] as FamilyMemberDoc[],
+        criteria: [] as CriteriaDoc[],
+        stockItems: [] as StockItemDoc[],
+        denied: false,
+      };
     }
     const snap = getDemoFamilySnapshot(uIndex.activeFamilyId, activeDemoPersona.uid);
     return { userIndex: uIndex, ...snap };
@@ -315,6 +371,7 @@ export function App() {
       sessionStorage.setItem(DEMO_UID_STORAGE_KEY, startUid);
       setDemoUid(startUid);
       setActiveTab('home');
+      setHubCriteriaFilter('all');
       setSimulatedUpdate(null);
       setDemoReleaseOverride(null);
       notify(
@@ -405,6 +462,8 @@ export function App() {
     activeActions: FamilyActions,
     activeFamily: FamilyDoc & { id: string },
     activeMembers: FamilyMemberDoc[],
+    activeCriteria: CriteriaDoc[],
+    activeStockItems: StockItemDoc[],
   ) => {
     if (activeTab === 'home') {
       return (
@@ -413,14 +472,36 @@ export function App() {
           actions={activeActions}
           family={activeFamily}
           members={activeMembers}
+          criteria={activeCriteria}
+          stockItems={activeStockItems}
+          onOpenHubTab={(criteriaId) => {
+            setHubCriteriaFilter(criteriaId ?? 'all');
+            setActiveTab('hub');
+          }}
           onOpenFamilyTab={() => setActiveTab('family')}
           onNotify={notify}
           onModalStateChange={setModalOpen}
         />
       );
     }
-    if (activeTab === 'hub' || activeTab === 'chat') {
-      return <ComingSoonTabView mode={activeTab} onGoHome={() => setActiveTab('home')} />;
+    if (activeTab === 'hub') {
+      return (
+        <HubWorkspaceView
+          user={activeUser}
+          actions={activeActions}
+          family={activeFamily}
+          members={activeMembers}
+          criteria={activeCriteria}
+          stockItems={activeStockItems}
+          selectedCriteriaFilter={hubCriteriaFilter}
+          onSelectCriteriaFilter={setHubCriteriaFilter}
+          onNotify={notify}
+          onModalStateChange={setModalOpen}
+        />
+      );
+    }
+    if (activeTab === 'chat') {
+      return <ComingSoonTabView mode="chat" onGoHome={() => setActiveTab('home')} />;
     }
     return (
       <FamilyGroupView
@@ -462,6 +543,8 @@ export function App() {
         demoActions,
         demoSnapshot.family,
         demoSnapshot.members,
+        demoSnapshot.criteria,
+        demoSnapshot.stockItems,
       );
     }
   } else if (!authReady || (user && activeFamilyId && loadingGroup && !family)) {
@@ -510,7 +593,14 @@ export function App() {
       );
     } else {
       showBottomNav = true;
-      content = renderConnectedFamily(firebaseProfile, firebaseActions, family, members);
+      content = renderConnectedFamily(
+        firebaseProfile,
+        firebaseActions,
+        family,
+        members,
+        criteria,
+        stockItems,
+      );
     }
   }
 
@@ -523,12 +613,12 @@ export function App() {
           onResetSeeded={() => handleLaunchDemo('seeded')}
           onSimulateUpdate={() => {
             setSimulatedUpdate({
-              version: '0.2.1',
-              commit: 'demo201',
-              buildId: '0.2.1+demo201',
+              version: '0.3.1',
+              commit: 'demo301',
+              buildId: '0.3.1+demo301',
               builtAt: new Date().toISOString(),
             });
-            notify('Simulated new release v0.2.1 available.', 'info');
+            notify('Simulated new release v0.3.1 available.', 'info');
           }}
           onExitDemo={handleExitDemo}
         />
