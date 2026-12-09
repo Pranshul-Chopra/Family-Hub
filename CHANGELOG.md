@@ -2,6 +2,17 @@
 
 All notable updates to Family Hub are tracked here.
 
+## [v0.2.0] - 2026-12-09
+
+- Fix release script null output handling
+- Implement Phase 2 Home Status Dashboard and Holiday Mode
+- Configure Firebase project family-hub-for-us and Delhi Firestore DB
+- Update roadmap and Firestore data model for MLP phases 2-6
+- Add interactive 4-device demo mode and cross-tab sync
+- Fix footer box-sizing and mobile toast width
+- Add SemVer versioning system, /version.json auto-updater, and GitHub release workflow
+- Initial Family Hub Phase 1 PWA, Firestore rules, and CI/CD pipeline
+
 ## [v0.1.0] - 2026-12-09
 
 - Initial Phase 1 PWA for connecting family devices across iOS and Android.
