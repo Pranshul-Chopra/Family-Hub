@@ -2,6 +2,10 @@
 
 All notable updates to Family Hub are tracked here.
 
+## [v0.4.0] - 2026-12-10
+
+- Implement Phase 4 Routine Templates and Holiday Auto-Skip
+
 ## [v0.3.1] - 2026-12-10
 
 - Fix family creation and join listener race condition
