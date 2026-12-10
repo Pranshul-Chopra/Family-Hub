@@ -1,7 +1,10 @@
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+
+const require = createRequire(import.meta.url);
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
   version: string;
@@ -50,12 +53,24 @@ function familyHubVersionPlugin(): Plugin {
         fileName: 'version.json',
         source: versionPayload,
       });
+      // input-switch-polyfill fetches ./input-switch-polyfill.css via import.meta.resolve at runtime.
+      this.emitFile({
+        type: 'asset',
+        fileName: 'assets/input-switch-polyfill.css',
+        source: readFileSync(
+          require.resolve('input-switch-polyfill/input-switch-polyfill.css'),
+          'utf8',
+        ),
+      });
     },
   };
 }
 
 export default defineConfig({
   plugins: [react(), familyHubVersionPlugin()],
+  optimizeDeps: {
+    exclude: ['input-switch-polyfill'],
+  },
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
     __APP_COMMIT__: JSON.stringify(appCommit),

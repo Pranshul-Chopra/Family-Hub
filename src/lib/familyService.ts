@@ -5,9 +5,11 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -27,12 +29,23 @@ import type {
   MemberHolidayInput,
   MemberRole,
   MemberStatusInput,
+  RoutineItemCheckEntry,
+  RoutineRunDoc,
+  RoutineTemplateDoc,
+  RoutineTemplateInput,
   StockItemDoc,
   StockItemInput,
   StockState,
   StockUrgency,
   UserIndexDoc,
 } from '../types/family';
+import {
+  getRoutineRunDocId,
+  mergeRoutineSnapshots,
+  normalizeDueTimeLocal,
+  sanitizeRoutineItems,
+  sortRoutineTemplates,
+} from './routineHelpers';
 import {
   BUILT_IN_CRITERIA_DEFS,
   mergeStockSnapshots,
@@ -697,6 +710,301 @@ export async function claimStockItem(
 export async function deleteStockItem(familyId: string, itemId: string): Promise<void> {
   const database = requireDb();
   await deleteDoc(doc(database, 'families', familyId, 'stockItems', itemId));
+}
+
+// Dual real-time onSnapshot listeners keep shared and personal routine templates synced live and offline.
+export function subscribeFamilyRoutineTemplates(
+  familyId: string,
+  uid: string,
+  onData: (templates: RoutineTemplateDoc[]) => void,
+  onError: (err: unknown) => void,
+): Unsubscribe {
+  const database = requireDb();
+  const tplCol = collection(database, 'families', familyId, 'routineTemplates');
+
+  let familyTemplates: RoutineTemplateDoc[] = [];
+  let privateTemplates: RoutineTemplateDoc[] = [];
+
+  const emit = () => {
+    onData(sortRoutineTemplates(mergeRoutineSnapshots(familyTemplates, privateTemplates)));
+  };
+
+  const unsubFamily = onSnapshot(
+    query(tplCol, where('visibility', '==', 'family')),
+    (snapshot) => {
+      familyTemplates = snapshot.docs.map((d) => ({
+        ...(d.data() as Omit<RoutineTemplateDoc, 'id'>),
+        id: d.id,
+      }));
+      emit();
+    },
+    onError,
+  );
+
+  const unsubPrivate = onSnapshot(
+    query(
+      tplCol,
+      where('visibility', '==', 'private'),
+      where('participantUids', 'array-contains', uid),
+    ),
+    (snapshot) => {
+      privateTemplates = snapshot.docs.map((d) => ({
+        ...(d.data() as Omit<RoutineTemplateDoc, 'id'>),
+        id: d.id,
+      }));
+      emit();
+    },
+    onError,
+  );
+
+  return () => {
+    unsubFamily();
+    unsubPrivate();
+  };
+}
+
+// Dual capped real-time listeners load latest cycle runs cleanly within Spark free-tier read quotas.
+export function subscribeFamilyRoutineRuns(
+  familyId: string,
+  uid: string,
+  onData: (runs: RoutineRunDoc[]) => void,
+  onError: (err: unknown) => void,
+): Unsubscribe {
+  const database = requireDb();
+  const runsCol = collection(database, 'families', familyId, 'routineRuns');
+
+  let familyRuns: RoutineRunDoc[] = [];
+  let privateRuns: RoutineRunDoc[] = [];
+
+  const emit = () => {
+    onData(mergeRoutineSnapshots(familyRuns, privateRuns));
+  };
+
+  const unsubFamily = onSnapshot(
+    query(runsCol, where('visibility', '==', 'family'), orderBy('updatedAt', 'desc'), limit(60)),
+    (snapshot) => {
+      familyRuns = snapshot.docs.map((d) => ({
+        ...(d.data() as Omit<RoutineRunDoc, 'id'>),
+        id: d.id,
+      }));
+      emit();
+    },
+    onError,
+  );
+
+  const unsubPrivate = onSnapshot(
+    query(
+      runsCol,
+      where('visibility', '==', 'private'),
+      where('participantUids', 'array-contains', uid),
+      orderBy('updatedAt', 'desc'),
+      limit(60),
+    ),
+    (snapshot) => {
+      privateRuns = snapshot.docs.map((d) => ({
+        ...(d.data() as Omit<RoutineRunDoc, 'id'>),
+        id: d.id,
+      }));
+      emit();
+    },
+    onError,
+  );
+
+  return () => {
+    unsubFamily();
+    unsubPrivate();
+  };
+}
+
+function buildSanitizedRoutinePayload(uid: string, input: RoutineTemplateInput) {
+  const title = input.title.trim().slice(0, 80);
+  if (!title) throw new Error('Routine title is required.');
+
+  const items = sanitizeRoutineItems(input.items);
+  if (items.length === 0) throw new Error('Add at least one checklist step.');
+
+  const participants = normalizeParticipantUids(input.visibility, uid, input.participantUids);
+  const days =
+    input.schedule.frequency === 'weekly' && input.schedule.daysOfWeek?.length
+      ? Array.from(
+          new Set(input.schedule.daysOfWeek.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)),
+        ).sort((a, b) => a - b)
+      : null;
+
+  const assignees = Array.from(
+    new Set(input.assigneeUids.filter((id) => typeof id === 'string' && id.length > 0)),
+  ).slice(0, 20);
+
+  const useReassign =
+    input.holidayBehavior.mode === 'reassign' && Boolean(input.holidayBehavior.backupUid);
+
+  return {
+    title,
+    criteriaId: input.criteriaId.trim().slice(0, 64) || 'general',
+    visibility: input.visibility,
+    participantUids: participants,
+    schedule: {
+      frequency: input.schedule.frequency,
+      daysOfWeek: days && days.length > 0 ? days : null,
+      dueTimeLocal: normalizeDueTimeLocal(input.schedule.dueTimeLocal),
+    },
+    items,
+    assigneeUids: assignees,
+    holidayBehavior: {
+      mode: useReassign ? ('reassign' as const) : ('skip' as const),
+      backupUid: useReassign ? input.holidayBehavior.backupUid : null,
+    },
+    isCriticalHealth: Boolean(input.isCriticalHealth),
+  };
+}
+
+export async function createRoutineTemplate(
+  familyId: string,
+  uid: string,
+  input: RoutineTemplateInput,
+): Promise<string> {
+  const database = requireDb();
+  const payload = buildSanitizedRoutinePayload(uid, input);
+  const tplRef = doc(collection(database, 'families', familyId, 'routineTemplates'));
+
+  await setDoc(tplRef, {
+    ...payload,
+    archived: false,
+    createdByUid: uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  return tplRef.id;
+}
+
+export async function updateRoutineTemplate(
+  familyId: string,
+  uid: string,
+  templateId: string,
+  updates: RoutineTemplateInput & { archived?: boolean },
+): Promise<void> {
+  const database = requireDb();
+  const payload = buildSanitizedRoutinePayload(uid, updates);
+  await updateDoc(doc(database, 'families', familyId, 'routineTemplates', templateId), {
+    ...payload,
+    archived: Boolean(updates.archived),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function setRoutineTemplateArchived(
+  familyId: string,
+  templateId: string,
+  archived: boolean,
+): Promise<void> {
+  const database = requireDb();
+  await updateDoc(doc(database, 'families', familyId, 'routineTemplates', templateId), {
+    archived: Boolean(archived),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function deleteRoutineTemplate(familyId: string, templateId: string): Promise<void> {
+  const database = requireDb();
+  await deleteDoc(doc(database, 'families', familyId, 'routineTemplates', templateId));
+}
+
+export async function toggleRoutineRunItem(
+  familyId: string,
+  uid: string,
+  params: {
+    template: RoutineTemplateDoc;
+    cycleKey: string;
+    effectiveAssigneeUids: string[];
+    skippedReason: 'holiday' | null;
+    itemId: string;
+    completed: boolean;
+  },
+): Promise<void> {
+  const database = requireDb();
+  const runId = getRoutineRunDocId(params.template.id, params.cycleKey);
+  const runRef = doc(database, 'families', familyId, 'routineRuns', runId);
+
+  await runTransaction(database, async (tx) => {
+    const snap = await tx.get(runRef);
+    const existing = snap.exists() ? (snap.data() as Omit<RoutineRunDoc, 'id'>) : null;
+
+    const currentCompleted = new Set(existing?.completedItemIds ?? []);
+    const nextChecks: Record<string, RoutineItemCheckEntry> = {
+      ...(existing?.itemChecks ?? {}),
+    };
+
+    if (params.completed) {
+      currentCompleted.add(params.itemId);
+      nextChecks[params.itemId] = {
+        byUid: uid,
+        at: Timestamp.now(),
+      };
+    } else {
+      currentCompleted.delete(params.itemId);
+      delete nextChecks[params.itemId];
+    }
+
+    const baseDoc = {
+      templateId: params.template.id,
+      cycleKey: params.cycleKey,
+      visibility: params.template.visibility,
+      participantUids: normalizeParticipantUids(
+        params.template.visibility,
+        uid,
+        params.template.participantUids,
+      ),
+      effectiveAssigneeUids: params.effectiveAssigneeUids.slice(0, 20),
+      completedItemIds: Array.from(currentCompleted),
+      itemChecks: nextChecks,
+      skippedReason: params.skippedReason,
+      updatedAt: serverTimestamp(),
+    };
+
+    if (!snap.exists()) {
+      tx.set(runRef, baseDoc);
+    } else {
+      tx.update(runRef, {
+        visibility: baseDoc.visibility,
+        participantUids: baseDoc.participantUids,
+        effectiveAssigneeUids: baseDoc.effectiveAssigneeUids,
+        completedItemIds: baseDoc.completedItemIds,
+        itemChecks: baseDoc.itemChecks,
+        skippedReason: baseDoc.skippedReason,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  });
+}
+
+export async function resetRoutineRunCycle(
+  familyId: string,
+  uid: string,
+  params: {
+    template: RoutineTemplateDoc;
+    cycleKey: string;
+    effectiveAssigneeUids: string[];
+  },
+): Promise<void> {
+  const database = requireDb();
+  const runId = getRoutineRunDocId(params.template.id, params.cycleKey);
+  const runRef = doc(database, 'families', familyId, 'routineRuns', runId);
+
+  await setDoc(runRef, {
+    templateId: params.template.id,
+    cycleKey: params.cycleKey,
+    visibility: params.template.visibility,
+    participantUids: normalizeParticipantUids(
+      params.template.visibility,
+      uid,
+      params.template.participantUids,
+    ),
+    effectiveAssigneeUids: params.effectiveAssigneeUids.slice(0, 20),
+    completedItemIds: [],
+    itemChecks: {},
+    skippedReason: null,
+    updatedAt: serverTimestamp(),
+  });
 }
 
 export async function updateMyStatus(

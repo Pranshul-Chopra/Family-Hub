@@ -84,6 +84,7 @@
     --radius-lg: 18px;
     --radius-md: 12px;
     --radius-pill: 999px;
+    --icon-check: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'></polyline></svg>");
   }
 
   @media (prefers-color-scheme: dark) {
@@ -1546,6 +1547,372 @@
     outline-offset: 2px;
   }
 
+  /* Phase 4: Hub Mode Tabs, Routine Templates, Switches, Progress & Checkboxes */
+  .hub-mode-bar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem;
+    padding: 0.3rem;
+    border-radius: var(--radius-lg);
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .hub-mode-btn {
+    min-block-size: max(44px, var(--target-size));
+    border: 1.5px solid transparent;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 0.88rem;
+    font-weight: 700;
+    padding: 0.4rem 0.6rem;
+    cursor: pointer;
+  }
+
+  .hub-mode-btn:hover {
+    color: var(--text-primary);
+    background-color: var(--bg-subtle);
+  }
+
+  .hub-mode-btn-active {
+    background-color: var(--bg-accent-soft);
+    border-color: var(--accent);
+    color: var(--text-success);
+  }
+
+  .routine-filter-stack {
+    margin-block-end: 0.65rem;
+  }
+
+  .routine-list {
+    display: grid;
+    gap: 0.8rem;
+  }
+
+  .routine-card {
+    background-color: var(--bg-surface);
+    border: 1.5px solid var(--border-subtle);
+    border-inline-start: 4px solid var(--accent);
+    border-radius: var(--radius-lg);
+    padding: 1rem;
+    box-shadow: var(--shadow-card);
+    display: grid;
+    gap: 0.65rem;
+  }
+
+  .routine-card-done {
+    border-inline-start-color: var(--text-success);
+  }
+
+  .routine-card-paused {
+    opacity: 0.92;
+  }
+
+  .routine-header-block {
+    display: grid;
+    gap: 0.2rem;
+  }
+
+  .routine-card-title {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+  }
+
+  .routine-reassign-strip {
+    background-color: var(--bg-subtle);
+  }
+
+  .routine-progress-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  progress.routine-progress-bar,
+  progress.member-routine-progress {
+    appearance: none;
+    border: 0 solid;
+    overflow: clip;
+    flex: 1 1 0;
+    inline-size: 100%;
+    block-size: 0.55rem;
+    border-radius: var(--radius-pill);
+    background: var(--bg-subtle);
+    box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.14);
+  }
+
+  progress.member-routine-progress {
+    block-size: 0.42rem;
+  }
+
+  progress.routine-progress-bar::-webkit-progress-bar {
+    background: transparent;
+  }
+
+  progress.routine-progress-bar::-webkit-progress-value {
+    background: var(--accent);
+    border-radius: var(--radius-pill);
+    transition: inline-size 0.3s ease;
+  }
+
+  progress.routine-progress-bar::-moz-progress-bar {
+    background: var(--accent);
+    border-radius: var(--radius-pill);
+    transition: inline-size 0.3s ease;
+  }
+
+  progress.member-routine-progress::-webkit-progress-bar {
+    background: transparent;
+  }
+
+  progress.member-routine-progress::-webkit-progress-value {
+    background: var(--accent);
+    border-radius: var(--radius-pill);
+    transition: inline-size 0.3s ease;
+  }
+
+  progress.member-routine-progress::-moz-progress-bar {
+    background: var(--accent);
+    border-radius: var(--radius-pill);
+    transition: inline-size 0.3s ease;
+  }
+
+  .routine-progress-label {
+    font-size: 0.8125rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .routine-step-list {
+    display: grid;
+    gap: 0.25rem;
+  }
+
+  .routine-step-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    padding-inline: 0.35rem;
+    border-radius: var(--radius-md);
+    background-color: var(--bg-canvas);
+  }
+
+  .routine-step-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.65rem;
+    min-block-size: 44px;
+    flex: 1 1 12rem;
+    cursor: pointer;
+    font-weight: 500;
+  }
+
+  .routine-checkbox {
+    --checkbox-size: 1.25em;
+    --checkbox-icon-size: 0.78em;
+
+    appearance: none;
+    display: inline-grid;
+    place-content: center;
+    inline-size: var(--checkbox-size);
+    aspect-ratio: 1;
+    margin: 0;
+    border: 2px solid var(--border-strong);
+    border-radius: 6px;
+    background-color: var(--bg-surface);
+    color: var(--text-on-accent);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .routine-checkbox::before {
+    content: '';
+    inline-size: var(--checkbox-icon-size);
+    aspect-ratio: 1;
+    background-color: currentColor;
+    mask: var(--icon-check) no-repeat center / contain;
+    scale: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .routine-checkbox::before {
+      transition: scale 150ms ease;
+    }
+  }
+
+  .routine-checkbox:checked {
+    background-color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .routine-checkbox:checked::before {
+    scale: 1;
+  }
+
+  .routine-checkbox:focus-visible {
+    outline: 3px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  .routine-checkbox:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
+  .routine-step-text {
+    font-size: 0.9375rem;
+    color: var(--text-primary);
+  }
+
+  .routine-step-done {
+    text-decoration: line-through;
+    color: var(--text-secondary);
+  }
+
+  .routine-step-by {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-success);
+    padding-inline-end: 0.35rem;
+  }
+
+  .member-routine-row {
+    margin-block-start: 0.25rem;
+    display: grid;
+    gap: 0.3rem;
+  }
+
+  .member-routine-header {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .field input[type='time'] {
+    inline-size: 100%;
+    font: inherit;
+    font-size: max(1rem, 1em);
+    padding: 0.65rem 0.85rem;
+    min-block-size: 48px;
+    color: var(--text-primary);
+    background-color: var(--bg-canvas);
+    border: 1.5px solid var(--border-strong);
+    border-radius: var(--radius-md);
+  }
+
+  .weekday-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+
+  .weekday-chip-option {
+    position: relative;
+    cursor: pointer;
+  }
+
+  .weekday-chip-option input {
+    position: absolute;
+    opacity: 0;
+    inline-size: 1px;
+    block-size: 1px;
+  }
+
+  .weekday-chip-face {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 2.75rem;
+    min-block-size: 40px;
+    padding: 0.3rem 0.55rem;
+    border-radius: var(--radius-pill);
+    border: 1.5px solid var(--border-subtle);
+    background-color: var(--bg-canvas);
+    font-size: 0.85rem;
+    font-weight: 600;
+  }
+
+  .weekday-chip-option input:checked + .weekday-chip-face {
+    background-color: var(--bg-accent-soft);
+    border-color: var(--accent);
+    color: var(--text-success);
+  }
+
+  .weekday-chip-option input:focus-visible + .weekday-chip-face {
+    outline: 3px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  .routine-steps-builder {
+    display: grid;
+    gap: 0.45rem;
+  }
+
+  .routine-step-input-row {
+    display: flex;
+    gap: 0.4rem;
+    align-items: center;
+  }
+
+  .routine-step-input-row input {
+    flex: 1 1 0;
+    min-inline-size: 0;
+    font: inherit;
+    font-size: max(1rem, 1em);
+    padding: 0.6rem 0.8rem;
+    min-block-size: 44px;
+    color: var(--text-primary);
+    background-color: var(--bg-canvas);
+    border: 1.5px solid var(--border-strong);
+    border-radius: var(--radius-md);
+  }
+
+  .holiday-behavior-box {
+    padding: 0.75rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-canvas);
+  }
+
+  .holiday-backup-field {
+    margin-block: 0.65rem 0;
+  }
+
+  .switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-block-size: 44px;
+  }
+
+  .switch-label-block {
+    display: grid;
+    gap: 0.15rem;
+    flex: 1 1 0;
+    min-inline-size: 0;
+    cursor: pointer;
+  }
+
+  input.native-switch[type='checkbox'][switch] {
+    accent-color: var(--accent);
+    margin: 0;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  input.native-switch[type='checkbox'][switch]:focus-visible {
+    outline: 3px solid var(--focus-ring);
+    outline-offset: 4px;
+  }
+
   /* Bottom 4-Tab Primary Navigation */
   .bottom-nav {
     position: fixed;
@@ -1759,9 +2126,15 @@
     .status-card,
     .stock-item-card,
     .store-spotlight-card,
+    .routine-card,
+    .hub-mode-btn-active,
     .topic-tag-pill,
     .topic-swatch-badge {
       border: 2px solid Highlight;
+    }
+
+    .routine-checkbox::before {
+      background-color: CanvasText;
     }
 
     .color-swatch-dot {

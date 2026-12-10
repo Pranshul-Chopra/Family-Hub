@@ -95,6 +95,41 @@
 //   - createdAt: timestamp (required, must equal request.time on create, immutable)
 //   - updatedAt: timestamp (required, must equal request.time on create and update)
 //
+// Subcollection: families/{familyId}/routineTemplates
+// Document ID: {templateId} (1..128 chars)
+// Fields:
+//   - title: string (required, 1..80 chars)
+//   - criteriaId: string (required, 1..64 chars)
+//   - visibility: string (required, 'family' | 'private')
+//   - participantUids: list<string> (required; empty if visibility == 'family'; 1..20 UIDs of 1..128 chars if visibility == 'private')
+//   - schedule: map (required; keys: frequency, daysOfWeek, dueTimeLocal)
+//       - frequency: string (required, 'daily' | 'weekdays' | 'weekends' | 'weekly' | 'monthly' | 'on_demand')
+//       - daysOfWeek: list<int> | null (required key; list <= 7 items if non-null)
+//       - dueTimeLocal: string | null (required key; 24h HH:MM matching ^([01]\d|2[0-3]):[0-5]\d$ if non-null)
+//   - items: list<map> (required, 1..25 items)
+//   - assigneeUids: list<string> (required, <= 20 items)
+//   - holidayBehavior: map (required; keys: mode, backupUid)
+//       - mode: string (required, 'skip' | 'reassign')
+//       - backupUid: string | null (required key; 1..128 chars if non-null)
+//   - isCriticalHealth: bool (required)
+//   - archived: bool (required)
+//   - createdByUid: string (required, 1..128 chars, must equal request.auth.uid on create, immutable)
+//   - createdAt: timestamp (required, must equal request.time on create, immutable)
+//   - updatedAt: timestamp (required, must equal request.time on create and update)
+//
+// Subcollection: families/{familyId}/routineRuns
+// Document ID: {runId} (1..160 chars; deterministic {templateId}_{cycleKey})
+// Fields:
+//   - templateId: string (required, 1..128 chars, immutable)
+//   - cycleKey: string (required, 1..32 chars, immutable)
+//   - visibility: string (required, 'family' | 'private')
+//   - participantUids: list<string> (required; empty if visibility == 'family'; 1..20 UIDs of 1..128 chars if visibility == 'private')
+//   - effectiveAssigneeUids: list<string> (required, <= 20 items)
+//   - completedItemIds: list<string> (required, <= 25 items)
+//   - itemChecks: map<string, map> (required, <= 25 entries)
+//   - skippedReason: string | null (required key; null or 'holiday')
+//   - updatedAt: timestamp (required, must equal request.time on create and update)
+//
 // ===============================================================
 
 rules_version = '2';
@@ -135,6 +170,13 @@ service cloud.firestore {
     // Validate document contains only allowed fields
     function hasOnlyAllowedFields(fields) {
       return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that a map/document contains the exact set of required keys (and no extra keys)
+    function hasExactKeys(mapData, fields, expectedCount) {
+      let keys = mapData.keys();
+      return keys.size() == expectedCount &&
+             keys.hasAll(fields);
     }
 
     // Validate immutable fields have not changed on update
@@ -181,31 +223,67 @@ service cloud.firestore {
              color.matches("^#[0-9a-fA-F]{6}$");
     }
 
-    // Validate private stock item participant UID list (1..20 valid UID strings)
+    // Validate private item/routine participant UID list (1..20 valid UID strings)
     function isValidPrivateParticipantList(uids) {
-      return uids is list &&
-             uids.size() >= 1 &&
-             uids.size() <= 20 &&
-             (uids.size() < 1 || isValidUid(uids[0])) &&
-             (uids.size() < 2 || isValidUid(uids[1])) &&
-             (uids.size() < 3 || isValidUid(uids[2])) &&
-             (uids.size() < 4 || isValidUid(uids[3])) &&
-             (uids.size() < 5 || isValidUid(uids[4])) &&
-             (uids.size() < 6 || isValidUid(uids[5])) &&
-             (uids.size() < 7 || isValidUid(uids[6])) &&
-             (uids.size() < 8 || isValidUid(uids[7])) &&
-             (uids.size() < 9 || isValidUid(uids[8])) &&
-             (uids.size() < 10 || isValidUid(uids[9])) &&
-             (uids.size() < 11 || isValidUid(uids[10])) &&
-             (uids.size() < 12 || isValidUid(uids[11])) &&
-             (uids.size() < 13 || isValidUid(uids[12])) &&
-             (uids.size() < 14 || isValidUid(uids[13])) &&
-             (uids.size() < 15 || isValidUid(uids[14])) &&
-             (uids.size() < 16 || isValidUid(uids[15])) &&
-             (uids.size() < 17 || isValidUid(uids[16])) &&
-             (uids.size() < 18 || isValidUid(uids[17])) &&
-             (uids.size() < 19 || isValidUid(uids[18])) &&
-             (uids.size() < 20 || isValidUid(uids[19]));
+      let len = uids is list ? uids.size() : 0;
+      return len >= 1 &&
+             len <= 20 &&
+             isValidUid(uids[0]) &&
+             (len < 2 || isValidUid(uids[1])) &&
+             (len < 3 || isValidUid(uids[2])) &&
+             (len < 4 || isValidUid(uids[3])) &&
+             (len < 5 || isValidUid(uids[4])) &&
+             (len < 6 || (
+               isValidUid(uids[5]) &&
+               (len < 7 || isValidUid(uids[6])) &&
+               (len < 8 || isValidUid(uids[7])) &&
+               (len < 9 || isValidUid(uids[8])) &&
+               (len < 10 || isValidUid(uids[9]))
+             )) &&
+             (len < 11 || (
+               isValidUid(uids[10]) &&
+               (len < 12 || isValidUid(uids[11])) &&
+               (len < 13 || isValidUid(uids[12])) &&
+               (len < 14 || isValidUid(uids[13])) &&
+               (len < 15 || isValidUid(uids[14]))
+             )) &&
+             (len < 16 || (
+               isValidUid(uids[15]) &&
+               (len < 17 || isValidUid(uids[16])) &&
+               (len < 18 || isValidUid(uids[17])) &&
+               (len < 19 || isValidUid(uids[18])) &&
+               (len < 20 || isValidUid(uids[19]))
+             ));
+    }
+
+    // Validate visibility and participantUids pairing for shared vs private documents
+    function isValidVisibilityAndParticipants(visibility, participantUids) {
+      return (visibility == 'family' && participantUids is list && participantUids.size() == 0) ||
+             (visibility == 'private' && isValidPrivateParticipantList(participantUids));
+    }
+
+    // Validate 24-hour local time string (HH:MM)
+    function isValidTime24h(timeStr) {
+      return timeStr is string &&
+             timeStr.size() == 5 &&
+             timeStr.matches("^([01]\\d|2[0-3]):[0-5]\\d$");
+    }
+
+    // Validate routine template schedule map
+    function isValidRoutineSchedule(schedule) {
+      return schedule is map &&
+             hasExactKeys(schedule, ['frequency', 'daysOfWeek', 'dueTimeLocal'], 3) &&
+             schedule.frequency in ['daily', 'weekdays', 'weekends', 'weekly', 'monthly', 'on_demand'] &&
+             (schedule.daysOfWeek == null || (schedule.daysOfWeek is list && schedule.daysOfWeek.size() <= 7)) &&
+             (schedule.dueTimeLocal == null || isValidTime24h(schedule.dueTimeLocal));
+    }
+
+    // Validate routine holiday behavior map
+    function isValidRoutineHolidayBehavior(behavior) {
+      return behavior is map &&
+             hasExactKeys(behavior, ['mode', 'backupUid'], 2) &&
+             behavior.mode in ['skip', 'reassign'] &&
+             (behavior.backupUid == null || isValidUid(behavior.backupUid));
     }
 
     // Verify email matches Firebase Auth token when an email claim is present
@@ -437,6 +515,56 @@ service cloud.firestore {
              (data.lastRestockedAt == null || data.lastRestockedAt is timestamp) &&
              isValidUid(data.createdByUid) &&
              data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidRoutineTemplate(data) {
+      return hasExactKeys(data, [
+               'title', 'criteriaId', 'visibility', 'participantUids', 'schedule',
+               'items', 'assigneeUids', 'holidayBehavior', 'isCriticalHealth',
+               'archived', 'createdByUid', 'createdAt', 'updatedAt'
+             ], 13) &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 80 &&
+             data.criteriaId is string &&
+             data.criteriaId.size() >= 1 &&
+             data.criteriaId.size() <= 64 &&
+             isValidVisibilityAndParticipants(data.visibility, data.participantUids) &&
+             isValidRoutineSchedule(data.schedule) &&
+             data.items is list &&
+             data.items.size() >= 1 &&
+             data.items.size() <= 25 &&
+             data.assigneeUids is list &&
+             data.assigneeUids.size() <= 20 &&
+             isValidRoutineHolidayBehavior(data.holidayBehavior) &&
+             data.isCriticalHealth is bool &&
+             data.archived is bool &&
+             isValidUid(data.createdByUid) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidRoutineRun(data) {
+      return hasExactKeys(data, [
+               'templateId', 'cycleKey', 'visibility', 'participantUids',
+               'effectiveAssigneeUids', 'completedItemIds', 'itemChecks',
+               'skippedReason', 'updatedAt'
+             ], 9) &&
+             data.templateId is string &&
+             data.templateId.size() >= 1 &&
+             data.templateId.size() <= 128 &&
+             data.cycleKey is string &&
+             data.cycleKey.size() >= 1 &&
+             data.cycleKey.size() <= 32 &&
+             isValidVisibilityAndParticipants(data.visibility, data.participantUids) &&
+             data.effectiveAssigneeUids is list &&
+             data.effectiveAssigneeUids.size() <= 20 &&
+             data.completedItemIds is list &&
+             data.completedItemIds.size() <= 25 &&
+             data.itemChecks is map &&
+             data.itemChecks.size() <= 25 &&
+             (data.skippedReason == null || data.skippedReason == 'holiday') &&
              data.updatedAt is timestamp;
     }
 
@@ -710,6 +838,120 @@ service cloud.firestore {
                              request.resource.data.lastRestockedAt == request.time
                            )
                          );
+
+        allow delete: if isFamilyMember(familyId) &&
+                         (
+                           resource.data.visibility == 'family' ||
+                           (
+                             resource.data.participantUids is list &&
+                             request.auth.uid in resource.data.participantUids
+                           )
+                         );
+      }
+
+      // =============================================================
+      // Phase 4: routineTemplates/{templateId} — Shared & Personal Routines
+      // =============================================================
+
+      match /routineTemplates/{templateId} {
+        allow read: if isFamilyMember(familyId) &&
+                       (
+                         resource.data.visibility == 'family' ||
+                         (
+                           resource.data.visibility == 'private' &&
+                           request.auth.uid in resource.data.participantUids
+                         )
+                       );
+
+        allow create: if isFamilyMember(familyId) &&
+                         templateId.size() >= 1 &&
+                         templateId.size() <= 128 &&
+                         isValidRoutineTemplate(request.resource.data) &&
+                         request.resource.data.createdByUid == request.auth.uid &&
+                         request.resource.data.createdAt == request.time &&
+                         request.resource.data.updatedAt == request.time &&
+                         (
+                           request.resource.data.visibility == 'family' ||
+                           request.auth.uid in request.resource.data.participantUids
+                         );
+
+        allow update: if isFamilyMember(familyId) &&
+                         (
+                           resource.data.visibility == 'family' ||
+                           (
+                             resource.data.participantUids is list &&
+                             request.auth.uid in resource.data.participantUids
+                           )
+                         ) &&
+                         isValidRoutineTemplate(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['createdByUid', 'createdAt']) &&
+                         (
+                           request.resource.data.visibility == 'family' ||
+                           request.auth.uid in request.resource.data.participantUids
+                         ) &&
+                         request.resource.data.updatedAt == request.time;
+
+        allow delete: if isFamilyMember(familyId) &&
+                         (
+                           resource.data.visibility == 'family' ||
+                           (
+                             resource.data.participantUids is list &&
+                             request.auth.uid in resource.data.participantUids
+                           )
+                         );
+      }
+
+      // =============================================================
+      // Phase 4: routineRuns/{runId} — Per-Cycle Routine Progress
+      // =============================================================
+
+      match /routineRuns/{runId} {
+        // Allow get when resource == null so toggleRoutineRunItem's tx.get(runRef)
+        // can check non-existence before creating the cycle's first run document.
+        allow get: if isFamilyMember(familyId) &&
+                      (
+                        resource == null ||
+                        resource.data.visibility == 'family' ||
+                        (
+                          resource.data.visibility == 'private' &&
+                          request.auth.uid in resource.data.participantUids
+                        )
+                      );
+
+        allow list: if isFamilyMember(familyId) &&
+                       (
+                         resource.data.visibility == 'family' ||
+                         (
+                           resource.data.visibility == 'private' &&
+                           request.auth.uid in resource.data.participantUids
+                         )
+                       );
+
+        allow create: if isFamilyMember(familyId) &&
+                         runId.size() >= 1 &&
+                         runId.size() <= 160 &&
+                         isValidRoutineRun(request.resource.data) &&
+                         request.resource.data.updatedAt == request.time &&
+                         (
+                           request.resource.data.visibility == 'family' ||
+                           request.auth.uid in request.resource.data.participantUids
+                         );
+
+        allow update: if isFamilyMember(familyId) &&
+                         (
+                           resource.data.visibility == 'family' ||
+                           (
+                             resource.data.participantUids is list &&
+                             request.auth.uid in resource.data.participantUids
+                           )
+                         ) &&
+                         isValidRoutineRun(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['templateId', 'cycleKey']) &&
+                         (
+                           request.resource.data.visibility == 'family' ||
+                           request.auth.uid in request.resource.data.participantUids
+                         ) &&
+                         request.resource.data.updatedAt == request.time;
 
         allow delete: if isFamilyMember(familyId) &&
                          (

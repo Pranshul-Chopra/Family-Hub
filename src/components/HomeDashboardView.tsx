@@ -6,21 +6,26 @@ import type {
   FamilyMemberDoc,
   MemberHolidayInput,
   MemberStatusInput,
+  RoutineRunDoc,
+  RoutineTemplateDoc,
   StockItemDoc,
 } from '../types/family';
 import {
   AVAILABILITY_META,
   formatHolidayRange,
   formatLastSeenShort,
+  getTodayCalendarDate,
   resolveEffectiveMemberStatus,
   STATUS_PRESETS,
   type StatusPreset,
 } from '../lib/statusHelpers';
+import { computeMemberRoutineProgress } from '../lib/routineHelpers';
 import { getStoreSpotlightItems, resolveCriteriaDisplay } from '../lib/stockHelpers';
 import { friendlyFirebaseError } from '../lib/validation';
 import { HolidayEditorDialog } from './HolidayEditorDialog';
 import { ModalDialog } from './ModalDialog';
 import { StatusEditorDialog } from './StatusEditorDialog';
+import type { HubSection } from './HubWorkspaceView';
 
 interface HomeDashboardViewProps {
   user: ActiveUserProfile;
@@ -29,7 +34,9 @@ interface HomeDashboardViewProps {
   members: FamilyMemberDoc[];
   criteria: CriteriaDoc[];
   stockItems: StockItemDoc[];
-  onOpenHubTab: (criteriaId?: string) => void;
+  routineTemplates: RoutineTemplateDoc[];
+  routineRuns: RoutineRunDoc[];
+  onOpenHubTab: (section?: HubSection, criteriaId?: string) => void;
   onOpenFamilyTab: () => void;
   onNotify: (text: string, tone: 'success' | 'error' | 'info') => void;
   onModalStateChange: (open: boolean) => void;
@@ -51,6 +58,8 @@ export function HomeDashboardView({
   members,
   criteria,
   stockItems,
+  routineTemplates,
+  routineRuns,
   onOpenHubTab,
   onOpenFamilyTab,
   onNotify,
@@ -134,10 +143,14 @@ export function HomeDashboardView({
     { available: 0, busy: 0, away: 0, holiday: 0 },
   );
 
+  const todayIso = getTodayCalendarDate();
   const inspectedEffective = inspectMember ? resolveEffectiveMemberStatus(inspectMember) : null;
   const storeItems = getStoreSpotlightItems(stockItems);
   const requestedCount = stockItems.filter((i) => i.stockState === 'requested').length;
   const lowCount = stockItems.filter((i) => i.stockState === 'low').length;
+  const selfRoutineSummary = selfMember
+    ? computeMemberRoutineProgress(selfMember.uid, routineTemplates, members, routineRuns, todayIso)
+    : null;
 
   const memberName = (uid: string | null): string | null => {
     if (!uid) return null;
@@ -258,7 +271,7 @@ export function HomeDashboardView({
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                onClick={() => onOpenHubTab('all')}
+                onClick={() => onOpenHubTab('stock', 'all')}
               >
                 Full Hub
               </button>
@@ -318,22 +331,40 @@ export function HomeDashboardView({
             )}
           </section>
         ) : (
-          (requestedCount > 0 || lowCount > 0) && (
-            <section className="invite-banner hub-teaser-banner" aria-label="Stock & requests summary">
+          (requestedCount > 0 ||
+            lowCount > 0 ||
+            (selfRoutineSummary && selfRoutineSummary.totalSteps > 0)) && (
+            <section className="invite-banner hub-teaser-banner" aria-label="Stock & routines summary">
               <span aria-hidden="true">🧺</span>
               <div className="hub-teaser-text">
                 <strong>
-                  {requestedCount} requested · {lowCount} running low
+                  {requestedCount} requested · {lowCount} low
+                  {selfRoutineSummary && selfRoutineSummary.totalSteps > 0
+                    ? ` · ${selfRoutineSummary.completedSteps}/${selfRoutineSummary.totalSteps} your routine steps`
+                    : ''}
                 </strong>
-                <p>Open the Hub tab to claim items or add supplies while out.</p>
+                <p>Jump straight to Stock &amp; Requests or today&apos;s Routine checklists in Hub.</p>
               </div>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => onOpenHubTab('all')}
-              >
-                Open Hub
-              </button>
+              <div className="button-row">
+                {(requestedCount > 0 || lowCount > 0) && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => onOpenHubTab('stock', 'all')}
+                  >
+                    Stock List
+                  </button>
+                )}
+                {selfRoutineSummary && selfRoutineSummary.totalSteps > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => onOpenHubTab('routines', 'all')}
+                  >
+                    Routines
+                  </button>
+                )}
+              </div>
             </section>
           )
         )}
@@ -356,6 +387,13 @@ export function HomeDashboardView({
               const eff = resolveEffectiveMemberStatus(member);
               const meta = AVAILABILITY_META[eff.availability];
               const initial = (member.displayName || member.email || 'F').charAt(0).toUpperCase();
+              const routineSummary = computeMemberRoutineProgress(
+                member.uid,
+                routineTemplates,
+                members,
+                routineRuns,
+                todayIso,
+              );
 
               return (
                 <li key={member.uid} className="status-card-item">
@@ -427,9 +465,28 @@ export function HomeDashboardView({
                           <span aria-hidden="true">🏖️</span>
                           <span>
                             Holiday {eff.holidayRangeText}
-                            {eff.holidayLabel ? ` (${eff.holidayLabel})` : ''} · Daily chores
-                            paused
+                            {eff.holidayLabel ? ` (${eff.holidayLabel})` : ''} ·{' '}
+                            {routineSummary.pausedCount > 0
+                              ? `${routineSummary.pausedCount} routine${routineSummary.pausedCount === 1 ? '' : 's'} paused`
+                              : 'Daily chores paused'}
                           </span>
+                        </div>
+                      )}
+
+                      {routineSummary.totalSteps > 0 && (
+                        <div className="member-routine-row">
+                          <div className="member-routine-header">
+                            <span>
+                              🔁 {routineSummary.completedSteps}/{routineSummary.totalSteps}{' '}
+                              routine steps done
+                            </span>
+                          </div>
+                          <progress
+                            className="member-routine-progress"
+                            value={routineSummary.completedSteps}
+                            max={routineSummary.totalSteps}
+                            aria-label={`${member.displayName} routine progress today`}
+                          />
                         </div>
                       )}
                     </div>

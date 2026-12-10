@@ -145,3 +145,76 @@ export interface StockItemInput {
   urgency: StockUrgency;
   isTrackedStaple: boolean;
 }
+
+export type RoutineFrequency =
+  | 'daily'
+  | 'weekdays'
+  | 'weekends'
+  | 'weekly'
+  | 'monthly'
+  | 'on_demand';
+
+export type HolidayRoutineMode = 'skip' | 'reassign';
+
+export interface RoutineSchedule {
+  frequency: RoutineFrequency;
+  daysOfWeek: number[] | null;
+  dueTimeLocal: string | null;
+}
+
+export interface RoutineStepItem {
+  id: string;
+  title: string;
+}
+
+export interface RoutineHolidayBehavior {
+  mode: HolidayRoutineMode;
+  backupUid: string | null;
+}
+
+export interface RoutineTemplateDoc {
+  id: string;
+  title: string;
+  criteriaId: string;
+  visibility: ItemVisibility;
+  participantUids: string[];
+  schedule: RoutineSchedule;
+  items: RoutineStepItem[];
+  assigneeUids: string[];
+  holidayBehavior: RoutineHolidayBehavior;
+  isCriticalHealth: boolean;
+  archived: boolean;
+  createdByUid: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface RoutineTemplateInput {
+  title: string;
+  criteriaId: string;
+  visibility: ItemVisibility;
+  participantUids: string[];
+  schedule: RoutineSchedule;
+  items: RoutineStepItem[];
+  assigneeUids: string[];
+  holidayBehavior: RoutineHolidayBehavior;
+  isCriticalHealth: boolean;
+}
+
+export interface RoutineItemCheckEntry {
+  byUid: string;
+  at: Timestamp;
+}
+
+export interface RoutineRunDoc {
+  id: string;
+  templateId: string;
+  cycleKey: string;
+  visibility: ItemVisibility;
+  participantUids: string[];
+  effectiveAssigneeUids: string[];
+  completedItemIds: string[];
+  itemChecks: Record<string, RoutineItemCheckEntry>;
+  skippedReason: 'holiday' | null;
+  updatedAt: Timestamp;
+}

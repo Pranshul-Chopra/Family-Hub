@@ -5,6 +5,8 @@ import type {
   MemberHolidayInput,
   MemberRole,
   MemberStatusInput,
+  RoutineTemplateDoc,
+  RoutineTemplateInput,
   StockItemInput,
   StockState,
   StockUrgency,
@@ -13,7 +15,9 @@ import {
   claimStockItem,
   createCriteria,
   createFamilyGroup,
+  createRoutineTemplate,
   createStockItem,
+  deleteRoutineTemplate,
   deleteStockItem,
   ensureDefaultCriteria,
   joinFamilyWithCode,
@@ -22,18 +26,24 @@ import {
   removeFamilyMember,
   renameFamilyGroup,
   resetInviteLink,
+  resetRoutineRunCycle,
+  setRoutineTemplateArchived,
   setStockItemState,
+  toggleRoutineRunItem,
   updateCriteria,
   updateMemberRole,
   updateMyHoliday,
   updateMyStatus,
+  updateRoutineTemplate,
   updateStockItemDetails,
 } from './familyService';
 import {
   demoClaimStockItem,
   demoCreateCriteria,
   demoCreateFamilyGroup,
+  demoCreateRoutineTemplate,
   demoCreateStockItem,
+  demoDeleteRoutineTemplate,
   demoDeleteStockItem,
   demoEnsureDefaultCriteria,
   demoJoinFamilyWithCode,
@@ -42,11 +52,15 @@ import {
   demoRemoveFamilyMember,
   demoRenameFamilyGroup,
   demoResetInviteLink,
+  demoResetRoutineRunCycle,
+  demoSetRoutineTemplateArchived,
   demoSetStockItemState,
+  demoToggleRoutineRunItem,
   demoUpdateCriteria,
   demoUpdateMemberRole,
   demoUpdateMyHoliday,
   demoUpdateMyStatus,
+  demoUpdateRoutineTemplate,
   demoUpdateStockItemDetails,
   type DemoPersona,
 } from './demoStore';
@@ -94,6 +108,37 @@ export interface FamilyActions {
   ) => Promise<void>;
   claimStockItem: (familyId: string, itemId: string, claimed: boolean) => Promise<void>;
   deleteStockItem: (familyId: string, itemId: string) => Promise<void>;
+  createRoutineTemplate: (familyId: string, input: RoutineTemplateInput) => Promise<string>;
+  updateRoutineTemplate: (
+    familyId: string,
+    templateId: string,
+    updates: RoutineTemplateInput & { archived?: boolean },
+  ) => Promise<void>;
+  setRoutineTemplateArchived: (
+    familyId: string,
+    templateId: string,
+    archived: boolean,
+  ) => Promise<void>;
+  deleteRoutineTemplate: (familyId: string, templateId: string) => Promise<void>;
+  toggleRoutineRunItem: (
+    familyId: string,
+    params: {
+      template: RoutineTemplateDoc;
+      cycleKey: string;
+      effectiveAssigneeUids: string[];
+      skippedReason: 'holiday' | null;
+      itemId: string;
+      completed: boolean;
+    },
+  ) => Promise<void>;
+  resetRoutineRunCycle: (
+    familyId: string,
+    params: {
+      template: RoutineTemplateDoc;
+      cycleKey: string;
+      effectiveAssigneeUids: string[];
+    },
+  ) => Promise<void>;
 }
 
 export function createFirebaseFamilyActions(user: User): FamilyActions {
@@ -120,6 +165,13 @@ export function createFirebaseFamilyActions(user: User): FamilyActions {
       setStockItemState(familyId, user.uid, itemId, nextState, options),
     claimStockItem: (familyId, itemId, claimed) => claimStockItem(familyId, user.uid, itemId, claimed),
     deleteStockItem,
+    createRoutineTemplate: (familyId, input) => createRoutineTemplate(familyId, user.uid, input),
+    updateRoutineTemplate: (familyId, templateId, updates) =>
+      updateRoutineTemplate(familyId, user.uid, templateId, updates),
+    setRoutineTemplateArchived,
+    deleteRoutineTemplate,
+    toggleRoutineRunItem: (familyId, params) => toggleRoutineRunItem(familyId, user.uid, params),
+    resetRoutineRunCycle: (familyId, params) => resetRoutineRunCycle(familyId, user.uid, params),
   };
 }
 
@@ -149,5 +201,17 @@ export function createDemoFamilyActions(persona: DemoPersona): FamilyActions {
     claimStockItem: async (familyId, itemId, claimed) =>
       demoClaimStockItem(familyId, persona.uid, itemId, claimed),
     deleteStockItem: async (familyId, itemId) => demoDeleteStockItem(familyId, itemId),
+    createRoutineTemplate: async (familyId, input) =>
+      demoCreateRoutineTemplate(familyId, persona.uid, input),
+    updateRoutineTemplate: async (familyId, templateId, updates) =>
+      demoUpdateRoutineTemplate(familyId, persona.uid, templateId, updates),
+    setRoutineTemplateArchived: async (familyId, templateId, archived) =>
+      demoSetRoutineTemplateArchived(familyId, templateId, archived),
+    deleteRoutineTemplate: async (familyId, templateId) =>
+      demoDeleteRoutineTemplate(familyId, templateId),
+    toggleRoutineRunItem: async (familyId, params) =>
+      demoToggleRoutineRunItem(familyId, persona.uid, params),
+    resetRoutineRunCycle: async (familyId, params) =>
+      demoResetRoutineRunCycle(familyId, persona.uid, params),
   };
 }

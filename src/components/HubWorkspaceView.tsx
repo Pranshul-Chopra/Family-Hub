@@ -5,10 +5,18 @@ import type {
   CriteriaInput,
   FamilyDoc,
   FamilyMemberDoc,
+  RoutineRunDoc,
+  RoutineTemplateDoc,
+  RoutineTemplateInput,
   StockItemDoc,
   StockItemInput,
   StockState,
 } from '../types/family';
+import {
+  resolveRoutineRunForDate,
+  type ResolvedRoutineView,
+} from '../lib/routineHelpers';
+import { getTodayCalendarDate } from '../lib/statusHelpers';
 import {
   resolveCriteriaDisplay,
   STOCK_STATE_META,
@@ -16,8 +24,11 @@ import {
 } from '../lib/stockHelpers';
 import { friendlyFirebaseError } from '../lib/validation';
 import { CriteriaManagerDialog } from './CriteriaManagerDialog';
+import { RoutineTemplateDialog } from './RoutineTemplateDialog';
+import { RoutinesView } from './RoutinesView';
 import { StockItemDialog } from './StockItemDialog';
 
+export type HubSection = 'stock' | 'routines';
 type HubStateFilter = 'needed' | 'requested' | 'all' | 'in_stock';
 type HubVisibilityFilter = 'all' | 'family' | 'private';
 
@@ -28,6 +39,10 @@ interface HubWorkspaceViewProps {
   members: FamilyMemberDoc[];
   criteria: CriteriaDoc[];
   stockItems: StockItemDoc[];
+  routineTemplates: RoutineTemplateDoc[];
+  routineRuns: RoutineRunDoc[];
+  activeSection: HubSection;
+  onSelectSection: (section: HubSection) => void;
   selectedCriteriaFilter: string;
   onSelectCriteriaFilter: (criteriaId: string) => void;
   onNotify: (text: string, tone: 'success' | 'error' | 'info') => void;
@@ -41,6 +56,10 @@ export function HubWorkspaceView({
   members,
   criteria,
   stockItems,
+  routineTemplates,
+  routineRuns,
+  activeSection,
+  onSelectSection,
   selectedCriteriaFilter,
   onSelectCriteriaFilter,
   onNotify,
@@ -61,13 +80,16 @@ export function HubWorkspaceView({
   const [editingItem, setEditingItem] = useState<StockItemDoc | null>(null);
   const [newItemInitialState, setNewItemInitialState] = useState<StockState>('requested');
 
+  const [routineDialogOpen, setRoutineDialogOpen] = useState(false);
+  const [editingRoutine, setEditingRoutine] = useState<RoutineTemplateDoc | null>(null);
+
   const quickInputId = useId();
   const quickErrorId = useId();
   const searchInputId = useId();
 
   useEffect(() => {
-    onModalStateChange(topicsModalOpen || itemDialogOpen);
-  }, [itemDialogOpen, onModalStateChange, topicsModalOpen]);
+    onModalStateChange(topicsModalOpen || itemDialogOpen || routineDialogOpen);
+  }, [itemDialogOpen, onModalStateChange, routineDialogOpen, topicsModalOpen]);
 
   const activeTopics = criteria.filter((c) => !c.archived);
 
@@ -221,6 +243,106 @@ export function HubWorkspaceView({
       setBusy(false);
     }
   };
+
+  const openNewRoutine = () => {
+    setEditingRoutine(null);
+    setRoutineDialogOpen(true);
+  };
+
+  const handleSaveRoutine = async (
+    input: RoutineTemplateInput & { archived?: boolean },
+    existingTemplateId?: string,
+  ) => {
+    setBusy(true);
+    try {
+      if (existingTemplateId) {
+        await actions.updateRoutineTemplate(family.id, existingTemplateId, input);
+        onNotify(`Updated routine "${input.title}".`, 'success');
+      } else {
+        await actions.createRoutineTemplate(family.id, input);
+        onNotify(`Created routine "${input.title}".`, 'success');
+      }
+      setRoutineDialogOpen(false);
+      setEditingRoutine(null);
+    } catch (error) {
+      onNotify(friendlyFirebaseError(error), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleRoutineArchive = async (templateId: string, archived: boolean) => {
+    setBusy(true);
+    try {
+      await actions.setRoutineTemplateArchived(family.id, templateId, archived);
+      setRoutineDialogOpen(false);
+      setEditingRoutine(null);
+      onNotify(archived ? 'Routine archived.' : 'Routine restored.', 'info');
+    } catch (error) {
+      onNotify(friendlyFirebaseError(error), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteRoutine = async (templateId: string) => {
+    setBusy(true);
+    try {
+      await actions.deleteRoutineTemplate(family.id, templateId);
+      setRoutineDialogOpen(false);
+      setEditingRoutine(null);
+      onNotify('Routine deleted.', 'info');
+    } catch (error) {
+      onNotify(friendlyFirebaseError(error), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleRoutineStep = async (
+    view: ResolvedRoutineView,
+    itemId: string,
+    completed: boolean,
+  ) => {
+    setBusy(true);
+    try {
+      await actions.toggleRoutineRunItem(family.id, {
+        template: view.template,
+        cycleKey: view.cycleKey,
+        effectiveAssigneeUids: view.effectiveAssigneeUids,
+        skippedReason: view.pausedOnHoliday ? 'holiday' : null,
+        itemId,
+        completed,
+      });
+    } catch (error) {
+      onNotify(friendlyFirebaseError(error), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetOnDemandRoutine = async (view: ResolvedRoutineView) => {
+    setBusy(true);
+    try {
+      await actions.resetRoutineRunCycle(family.id, {
+        template: view.template,
+        cycleKey: view.cycleKey,
+        effectiveAssigneeUids: view.effectiveAssigneeUids,
+      });
+      onNotify(`Started a fresh round of "${view.template.title}".`, 'info');
+    } catch (error) {
+      onNotify(friendlyFirebaseError(error), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const todayIso = getTodayCalendarDate();
+  const activeRoutinesToday = routineTemplates
+    .filter((t) => !t.archived)
+    .map((t) => resolveRoutineRunForDate(t, members, routineRuns, todayIso))
+    .filter((v) => v.scheduledToday && !v.pausedOnHoliday);
+  const doneRoutinesTodayCount = activeRoutinesToday.filter((v) => v.isComplete).length;
 
   const normalizedSearch = searchQuery.trim().toLowerCase();
 
@@ -394,7 +516,11 @@ export function HubWorkspaceView({
     <div className="page-shell">
       <header className="top-bar">
         <div>
-          <p className="eyebrow">Phase 3 · Stock &amp; Requests</p>
+          <p className="eyebrow">
+            {activeSection === 'stock'
+              ? 'Phase 3 · Stock & Requests'
+              : 'Phase 4 · Routine Templates'}
+          </p>
           <h1 className="page-title">Family Hub</h1>
         </div>
         <div className="button-row">
@@ -408,16 +534,60 @@ export function HubWorkspaceView({
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            onClick={() => openAddItem('requested')}
+            onClick={() =>
+              activeSection === 'stock' ? openAddItem('requested') : openNewRoutine()
+            }
           >
-            + Add Item
+            {activeSection === 'stock' ? '+ Add Item' : '+ New Routine'}
           </button>
         </div>
       </header>
 
       <main className="content-stack">
-        {/* Quick Request Bar & Summary */}
-        <section className="panel-card" aria-labelledby="quick-request-heading">
+        <div className="hub-mode-bar" role="group" aria-label="Hub sections">
+          <button
+            type="button"
+            className={activeSection === 'stock' ? 'hub-mode-btn hub-mode-btn-active' : 'hub-mode-btn'}
+            aria-pressed={activeSection === 'stock'}
+            onClick={() => onSelectSection('stock')}
+          >
+            📦 Stock &amp; Requests ({requestedCountTotal + lowCountTotal})
+          </button>
+          <button
+            type="button"
+            className={
+              activeSection === 'routines' ? 'hub-mode-btn hub-mode-btn-active' : 'hub-mode-btn'
+            }
+            aria-pressed={activeSection === 'routines'}
+            onClick={() => onSelectSection('routines')}
+          >
+            🔁 Routines ({doneRoutinesTodayCount}/{activeRoutinesToday.length})
+          </button>
+        </div>
+
+        {activeSection === 'routines' ? (
+          <RoutinesView
+            user={user}
+            members={members}
+            criteria={criteria}
+            templates={routineTemplates}
+            runs={routineRuns}
+            selectedCriteriaFilter={selectedCriteriaFilter}
+            onSelectCriteriaFilter={onSelectCriteriaFilter}
+            busy={busy}
+            onCreateNew={openNewRoutine}
+            onEditTemplate={(tpl) => {
+              setEditingRoutine(tpl);
+              setRoutineDialogOpen(true);
+            }}
+            onToggleStep={handleToggleRoutineStep}
+            onResetOnDemand={handleResetOnDemandRoutine}
+            onRestoreTemplate={(id) => handleToggleRoutineArchive(id, false)}
+          />
+        ) : (
+          <>
+            {/* Quick Request Bar & Summary */}
+            <section className="panel-card" aria-labelledby="quick-request-heading">
           <div className="section-header">
             <div>
               <h2 id="quick-request-heading" className="section-title">
@@ -646,14 +816,17 @@ export function HubWorkspaceView({
           </section>
         )}
 
-        {/* Phase 4 Preview Strip */}
+          </>
+        )}
+
+        {/* Phase 5 Preview Strip */}
         <section className="panel-card roadmap-card" aria-labelledby="hub-next-heading">
           <h2 id="hub-next-heading" className="section-title">
-            Coming in Phase 4 (v0.4.0)
+            Coming in Phase 5 (v0.5.0)
           </h2>
           <p className="section-subtitle">
-            Reusable daily &amp; weekly Routine Templates linked to your topics will live right here,
-            auto-pausing whenever a family member is on Holiday.
+            Group Chat, Private 1-on-1 DMs isolated by Security Rules, and Family Events with
+            RSVPs arrive next.
           </p>
         </section>
       </main>
@@ -681,6 +854,23 @@ export function HubWorkspaceView({
         onClose={() => {
           setItemDialogOpen(false);
           setEditingItem(null);
+        }}
+      />
+
+      <RoutineTemplateDialog
+        open={routineDialogOpen}
+        template={editingRoutine}
+        defaultCriteriaId={selectedCriteriaFilter}
+        criteriaList={criteria}
+        members={members}
+        selfUid={user.uid}
+        busy={busy}
+        onSave={handleSaveRoutine}
+        onToggleArchive={handleToggleRoutineArchive}
+        onDelete={handleDeleteRoutine}
+        onClose={() => {
+          setRoutineDialogOpen(false);
+          setEditingRoutine(null);
         }}
       />
     </div>

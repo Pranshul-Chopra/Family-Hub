@@ -300,8 +300,8 @@ export function FamilyGroupView({
             Upcoming phases
           </h2>
           <p className="section-subtitle">
-            Phases 4–6 add Routine Templates with Holiday auto-skip, Group &amp; Personal Chat
-            with Events, and Spark Emergency Alerts.
+            Phases 5–6 add lightweight Group &amp; Personal Chat, Events with RSVPs, and Spark
+            Emergency Alerts.
           </p>
           <div className="danger-footer">
             <button

@@ -5,12 +5,19 @@ import type {
   CriteriaInput,
   FamilyDoc,
   FamilyMemberDoc,
+  HolidayRoutineMode,
   InviteCodeDoc,
   InvitePreview,
   ItemVisibility,
   MemberHolidayInput,
   MemberRole,
   MemberStatusInput,
+  RoutineFrequency,
+  RoutineItemCheckEntry,
+  RoutineRunDoc,
+  RoutineStepItem,
+  RoutineTemplateDoc,
+  RoutineTemplateInput,
   StockItemDoc,
   StockItemInput,
   StockState,
@@ -18,6 +25,13 @@ import type {
   UserIndexDoc,
 } from '../types/family.ts';
 import { addDaysToCalendarDate, getTodayCalendarDate } from './statusHelpers.ts';
+import {
+  getCycleKeyForSchedule,
+  getRoutineRunDocId,
+  normalizeDueTimeLocal,
+  sanitizeRoutineItems,
+  sortRoutineTemplates,
+} from './routineHelpers.ts';
 import {
   BUILT_IN_CRITERIA_DEFS,
   normalizeParticipantUids,
@@ -151,6 +165,43 @@ interface StoredStockItem {
   updatedMs: number;
 }
 
+interface StoredRoutineTemplate {
+  id: string;
+  title: string;
+  criteriaId: string;
+  visibility: ItemVisibility;
+  participantUids: string[];
+  schedule: {
+    frequency: RoutineFrequency;
+    daysOfWeek: number[] | null;
+    dueTimeLocal: string | null;
+  };
+  items: RoutineStepItem[];
+  assigneeUids: string[];
+  holidayBehavior: {
+    mode: HolidayRoutineMode;
+    backupUid: string | null;
+  };
+  isCriticalHealth: boolean;
+  archived: boolean;
+  createdByUid: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+interface StoredRoutineRun {
+  id: string;
+  templateId: string;
+  cycleKey: string;
+  visibility: ItemVisibility;
+  participantUids: string[];
+  effectiveAssigneeUids: string[];
+  completedItemIds: string[];
+  itemChecks: Record<string, { byUid: string; atMs: number }>;
+  skippedReason: 'holiday' | null;
+  updatedMs: number;
+}
+
 interface StoredFamily {
   id: string;
   name: string;
@@ -161,6 +212,8 @@ interface StoredFamily {
   members: Record<string, StoredMember>;
   criteria?: Record<string, StoredCriteria>;
   stockItems?: Record<string, StoredStockItem>;
+  routineTemplates?: Record<string, StoredRoutineTemplate>;
+  routineRuns?: Record<string, StoredRoutineRun>;
 }
 
 interface StoredInvite {
@@ -179,7 +232,7 @@ export interface DemoDatabaseState {
   users: Record<string, { activeFamilyId: string | null; updatedMs: number }>;
 }
 
-const STORAGE_KEY = 'familyHub_demoState_v3';
+const STORAGE_KEY = 'familyHub_demoState_v4';
 const CHANNEL_NAME = 'family-hub-demo-sync';
 const INVITE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -486,6 +539,137 @@ export function createSeededDemoState(nowMs = Date.now()): DemoDatabaseState {
     },
   };
 
+  const routineTemplates: Record<string, StoredRoutineTemplate> = {
+    tpl_meds: {
+      id: 'tpl_meds',
+      title: 'Morning Medicine & Hydration',
+      criteriaId: 'health',
+      visibility: 'family',
+      participantUids: [],
+      schedule: { frequency: 'daily', daysOfWeek: null, dueTimeLocal: '08:30' },
+      items: [
+        { id: 'meds_1', title: 'Take morning vitamin & BP dose' },
+        { id: 'meds_2', title: 'Refill 1L water bottle' },
+        { id: 'meds_3', title: 'Log wellness check in Hub' },
+      ],
+      assigneeUids: ['demo_dad', 'demo_mom'],
+      holidayBehavior: { mode: 'skip', backupUid: null },
+      isCriticalHealth: true,
+      archived: false,
+      createdByUid: 'demo_dad',
+      createdMs: nowMs - 86_400_000,
+      updatedMs: nowMs - 86_400_000,
+    },
+    tpl_kitchen: {
+      id: 'tpl_kitchen',
+      title: 'Evening Kitchen & Pantry Reset',
+      criteriaId: 'rations',
+      visibility: 'family',
+      participantUids: [],
+      schedule: { frequency: 'daily', daysOfWeek: null, dueTimeLocal: '21:00' },
+      items: [
+        { id: 'kit_1', title: 'Clear sink & run dishwasher' },
+        { id: 'kit_2', title: 'Check milk & bread stock for morning' },
+      ],
+      assigneeUids: ['demo_mom', 'demo_alex'],
+      holidayBehavior: { mode: 'skip', backupUid: null },
+      isCriticalHealth: false,
+      archived: false,
+      createdByUid: 'demo_mom',
+      createdMs: nowMs - 86_400_000,
+      updatedMs: nowMs - 86_400_000,
+    },
+    tpl_maya_room: {
+      id: 'tpl_maya_room',
+      title: 'Study Desk & Laundry Basket Tidy',
+      criteriaId: 'general',
+      visibility: 'family',
+      participantUids: [],
+      schedule: { frequency: 'daily', daysOfWeek: null, dueTimeLocal: '19:00' },
+      items: [
+        { id: 'maya_1', title: 'Pack school bag for tomorrow' },
+        { id: 'maya_2', title: 'Put laundry in hamper' },
+      ],
+      assigneeUids: ['demo_maya'],
+      holidayBehavior: { mode: 'skip', backupUid: null },
+      isCriticalHealth: false,
+      archived: false,
+      createdByUid: 'demo_maya',
+      createdMs: nowMs - 86_400_000,
+      updatedMs: nowMs - 86_400_000,
+    },
+    tpl_pets: {
+      id: 'tpl_pets',
+      title: 'Evening Dog Walk & Feeding',
+      criteriaId: 'pets',
+      visibility: 'family',
+      participantUids: [],
+      schedule: { frequency: 'daily', daysOfWeek: null, dueTimeLocal: '18:30' },
+      items: [
+        { id: 'pet_1', title: 'Fresh water bowl & evening kibble' },
+        { id: 'pet_2', title: '15-minute evening walk' },
+      ],
+      assigneeUids: ['demo_maya'],
+      holidayBehavior: { mode: 'reassign', backupUid: 'demo_alex' },
+      isCriticalHealth: false,
+      archived: false,
+      createdByUid: 'demo_mom',
+      createdMs: nowMs - 86_400_000,
+      updatedMs: nowMs - 86_400_000,
+    },
+    tpl_private_dad: {
+      id: 'tpl_private_dad',
+      title: 'Personal Stretches & Desk Wrap-Up',
+      criteriaId: 'health',
+      visibility: 'private',
+      participantUids: ['demo_dad'],
+      schedule: { frequency: 'weekdays', daysOfWeek: null, dueTimeLocal: '20:00' },
+      items: [
+        { id: 'priv_1', title: '10-minute back stretches' },
+        { id: 'priv_2', title: 'Clear work desk notes for tomorrow' },
+      ],
+      assigneeUids: ['demo_dad'],
+      holidayBehavior: { mode: 'skip', backupUid: null },
+      isCriticalHealth: false,
+      archived: false,
+      createdByUid: 'demo_dad',
+      createdMs: nowMs - 86_400_000,
+      updatedMs: nowMs - 86_400_000,
+    },
+  };
+
+  const todayKey = getCycleKeyForSchedule('daily', todayIso);
+  const routineRuns: Record<string, StoredRoutineRun> = {
+    [`tpl_meds_${todayKey}`]: {
+      id: `tpl_meds_${todayKey}`,
+      templateId: 'tpl_meds',
+      cycleKey: todayKey,
+      visibility: 'family',
+      participantUids: [],
+      effectiveAssigneeUids: ['demo_dad', 'demo_mom'],
+      completedItemIds: ['meds_1'],
+      itemChecks: {
+        meds_1: { byUid: 'demo_mom', atMs: nowMs - 1_200_000 },
+      },
+      skippedReason: null,
+      updatedMs: nowMs - 1_200_000,
+    },
+    [`tpl_kitchen_${todayKey}`]: {
+      id: `tpl_kitchen_${todayKey}`,
+      templateId: 'tpl_kitchen',
+      cycleKey: todayKey,
+      visibility: 'family',
+      participantUids: [],
+      effectiveAssigneeUids: ['demo_mom', 'demo_alex'],
+      completedItemIds: ['kit_1'],
+      itemChecks: {
+        kit_1: { byUid: 'demo_alex', atMs: nowMs - 600_000 },
+      },
+      skippedReason: null,
+      updatedMs: nowMs - 600_000,
+    },
+  };
+
   return {
     families: {
       [familyId]: {
@@ -498,6 +682,8 @@ export function createSeededDemoState(nowMs = Date.now()): DemoDatabaseState {
         members,
         criteria,
         stockItems,
+        routineTemplates,
+        routineRuns,
       },
     },
     inviteCodes: {
@@ -607,15 +793,33 @@ export function getDemoFamilySnapshot(
   members: FamilyMemberDoc[];
   criteria: CriteriaDoc[];
   stockItems: StockItemDoc[];
+  routineTemplates: RoutineTemplateDoc[];
+  routineRuns: RoutineRunDoc[];
   denied: boolean;
 } {
   const state = readDemoState();
   const fam = state.families[familyId];
   if (!fam) {
-    return { family: null, members: [], criteria: [], stockItems: [], denied: false };
+    return {
+      family: null,
+      members: [],
+      criteria: [],
+      stockItems: [],
+      routineTemplates: [],
+      routineRuns: [],
+      denied: false,
+    };
   }
   if (!fam.members[viewerUid]) {
-    return { family: null, members: [], criteria: [], stockItems: [], denied: true };
+    return {
+      family: null,
+      members: [],
+      criteria: [],
+      stockItems: [],
+      routineTemplates: [],
+      routineRuns: [],
+      denied: true,
+    };
   }
 
   const members = Object.values(fam.members)
@@ -701,6 +905,54 @@ export function getDemoFamilySnapshot(
       ),
   );
 
+  const routineTemplates = sortRoutineTemplates(
+    Object.values(fam.routineTemplates ?? {})
+      .filter((t) => t.visibility === 'family' || t.participantUids.includes(viewerUid))
+      .map(
+        (t): RoutineTemplateDoc => ({
+          id: t.id,
+          title: t.title,
+          criteriaId: t.criteriaId,
+          visibility: t.visibility,
+          participantUids: [...t.participantUids],
+          schedule: {
+            frequency: t.schedule.frequency,
+            daysOfWeek: t.schedule.daysOfWeek ? [...t.schedule.daysOfWeek] : null,
+            dueTimeLocal: t.schedule.dueTimeLocal,
+          },
+          items: t.items.map((i) => ({ ...i })),
+          assigneeUids: [...t.assigneeUids],
+          holidayBehavior: { ...t.holidayBehavior },
+          isCriticalHealth: t.isCriticalHealth,
+          archived: t.archived,
+          createdByUid: t.createdByUid,
+          createdAt: fakeTimestamp(t.createdMs),
+          updatedAt: fakeTimestamp(t.updatedMs),
+        }),
+      ),
+  );
+
+  const routineRuns = Object.values(fam.routineRuns ?? {})
+    .filter((r) => r.visibility === 'family' || r.participantUids.includes(viewerUid))
+    .map((r): RoutineRunDoc => {
+      const mappedChecks: Record<string, RoutineItemCheckEntry> = {};
+      for (const [stepId, check] of Object.entries(r.itemChecks ?? {})) {
+        mappedChecks[stepId] = { byUid: check.byUid, at: fakeTimestamp(check.atMs) };
+      }
+      return {
+        id: r.id,
+        templateId: r.templateId,
+        cycleKey: r.cycleKey,
+        visibility: r.visibility,
+        participantUids: [...r.participantUids],
+        effectiveAssigneeUids: [...r.effectiveAssigneeUids],
+        completedItemIds: [...r.completedItemIds],
+        itemChecks: mappedChecks,
+        skippedReason: r.skippedReason,
+        updatedAt: fakeTimestamp(r.updatedMs),
+      };
+    });
+
   return {
     family: {
       id: fam.id,
@@ -713,6 +965,8 @@ export function getDemoFamilySnapshot(
     members,
     criteria,
     stockItems,
+    routineTemplates,
+    routineRuns,
     denied: false,
   };
 }
@@ -766,6 +1020,8 @@ export function demoCreateFamilyGroup(persona: DemoPersona, rawName: string): st
     updatedMs: now,
     criteria: defaultCriteria,
     stockItems: {},
+    routineTemplates: {},
+    routineRuns: {},
     members: {
       [persona.uid]: {
         uid: persona.uid,
@@ -1207,6 +1463,204 @@ export function demoDeleteStockItem(familyId: string, itemId: string): void {
   const fam = state.families[familyId];
   if (!fam?.stockItems?.[itemId]) return;
   delete fam.stockItems[itemId];
+  writeDemoState(state);
+}
+
+export function demoCreateRoutineTemplate(
+  familyId: string,
+  uid: string,
+  input: RoutineTemplateInput,
+): string {
+  const title = input.title.trim().slice(0, 80);
+  if (!title) throw new Error('Routine title is required.');
+  const items = sanitizeRoutineItems(input.items);
+  if (items.length === 0) throw new Error('Add at least one checklist step.');
+
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  if (!fam) throw new Error('Family group not found.');
+  const routineTemplates = fam.routineTemplates ?? {};
+  const nowMs = Date.now();
+  const id = `tpl_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const useReassign =
+    input.holidayBehavior.mode === 'reassign' && Boolean(input.holidayBehavior.backupUid);
+
+  routineTemplates[id] = {
+    id,
+    title,
+    criteriaId: input.criteriaId.trim().slice(0, 64) || 'general',
+    visibility: input.visibility,
+    participantUids: normalizeParticipantUids(input.visibility, uid, input.participantUids),
+    schedule: {
+      frequency: input.schedule.frequency,
+      daysOfWeek: input.schedule.daysOfWeek ? [...input.schedule.daysOfWeek] : null,
+      dueTimeLocal: normalizeDueTimeLocal(input.schedule.dueTimeLocal),
+    },
+    items,
+    assigneeUids: Array.from(new Set(input.assigneeUids)).slice(0, 20),
+    holidayBehavior: {
+      mode: useReassign ? 'reassign' : 'skip',
+      backupUid: useReassign ? input.holidayBehavior.backupUid : null,
+    },
+    isCriticalHealth: Boolean(input.isCriticalHealth),
+    archived: false,
+    createdByUid: uid,
+    createdMs: nowMs,
+    updatedMs: nowMs,
+  };
+  fam.routineTemplates = routineTemplates;
+  writeDemoState(state);
+  return id;
+}
+
+export function demoUpdateRoutineTemplate(
+  familyId: string,
+  uid: string,
+  templateId: string,
+  updates: RoutineTemplateInput & { archived?: boolean },
+): void {
+  const title = updates.title.trim().slice(0, 80);
+  if (!title) throw new Error('Routine title cannot be empty.');
+  const items = sanitizeRoutineItems(updates.items);
+  if (items.length === 0) throw new Error('Add at least one checklist step.');
+
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  const target = fam?.routineTemplates?.[templateId];
+  if (!fam || !target) return;
+
+  const useReassign =
+    updates.holidayBehavior.mode === 'reassign' && Boolean(updates.holidayBehavior.backupUid);
+
+  target.title = title;
+  target.criteriaId = updates.criteriaId.trim().slice(0, 64) || 'general';
+  target.visibility = updates.visibility;
+  target.participantUids = normalizeParticipantUids(
+    updates.visibility,
+    uid,
+    updates.participantUids,
+  );
+  target.schedule = {
+    frequency: updates.schedule.frequency,
+    daysOfWeek: updates.schedule.daysOfWeek ? [...updates.schedule.daysOfWeek] : null,
+    dueTimeLocal: normalizeDueTimeLocal(updates.schedule.dueTimeLocal),
+  };
+  target.items = items;
+  target.assigneeUids = Array.from(new Set(updates.assigneeUids)).slice(0, 20);
+  target.holidayBehavior = {
+    mode: useReassign ? 'reassign' : 'skip',
+    backupUid: useReassign ? updates.holidayBehavior.backupUid : null,
+  };
+  target.isCriticalHealth = Boolean(updates.isCriticalHealth);
+  target.archived = Boolean(updates.archived);
+  target.updatedMs = Date.now();
+  writeDemoState(state);
+}
+
+export function demoSetRoutineTemplateArchived(
+  familyId: string,
+  templateId: string,
+  archived: boolean,
+): void {
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  const target = fam?.routineTemplates?.[templateId];
+  if (!fam || !target) return;
+  target.archived = Boolean(archived);
+  target.updatedMs = Date.now();
+  writeDemoState(state);
+}
+
+export function demoDeleteRoutineTemplate(familyId: string, templateId: string): void {
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  if (!fam?.routineTemplates?.[templateId]) return;
+  delete fam.routineTemplates[templateId];
+  writeDemoState(state);
+}
+
+export function demoToggleRoutineRunItem(
+  familyId: string,
+  uid: string,
+  params: {
+    template: RoutineTemplateDoc;
+    cycleKey: string;
+    effectiveAssigneeUids: string[];
+    skippedReason: 'holiday' | null;
+    itemId: string;
+    completed: boolean;
+  },
+): void {
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  if (!fam) return;
+  const runs = fam.routineRuns ?? {};
+  const runId = getRoutineRunDocId(params.template.id, params.cycleKey);
+  const nowMs = Date.now();
+
+  const existing = runs[runId];
+  const completedSet = new Set(existing?.completedItemIds ?? []);
+  const nextChecks = { ...(existing?.itemChecks ?? {}) };
+
+  if (params.completed) {
+    completedSet.add(params.itemId);
+    nextChecks[params.itemId] = { byUid: uid, atMs: nowMs };
+  } else {
+    completedSet.delete(params.itemId);
+    delete nextChecks[params.itemId];
+  }
+
+  runs[runId] = {
+    id: runId,
+    templateId: params.template.id,
+    cycleKey: params.cycleKey,
+    visibility: params.template.visibility,
+    participantUids: normalizeParticipantUids(
+      params.template.visibility,
+      uid,
+      params.template.participantUids,
+    ),
+    effectiveAssigneeUids: params.effectiveAssigneeUids.slice(0, 20),
+    completedItemIds: Array.from(completedSet),
+    itemChecks: nextChecks,
+    skippedReason: params.skippedReason,
+    updatedMs: nowMs,
+  };
+  fam.routineRuns = runs;
+  writeDemoState(state);
+}
+
+export function demoResetRoutineRunCycle(
+  familyId: string,
+  uid: string,
+  params: {
+    template: RoutineTemplateDoc;
+    cycleKey: string;
+    effectiveAssigneeUids: string[];
+  },
+): void {
+  const state = readDemoState();
+  const fam = state.families[familyId];
+  if (!fam) return;
+  const runs = fam.routineRuns ?? {};
+  const runId = getRoutineRunDocId(params.template.id, params.cycleKey);
+  runs[runId] = {
+    id: runId,
+    templateId: params.template.id,
+    cycleKey: params.cycleKey,
+    visibility: params.template.visibility,
+    participantUids: normalizeParticipantUids(
+      params.template.visibility,
+      uid,
+      params.template.participantUids,
+    ),
+    effectiveAssigneeUids: params.effectiveAssigneeUids.slice(0, 20),
+    completedItemIds: [],
+    itemChecks: {},
+    skippedReason: null,
+    updatedMs: Date.now(),
+  };
+  fam.routineRuns = runs;
   writeDemoState(state);
 }
 

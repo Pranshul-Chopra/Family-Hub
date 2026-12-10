@@ -7,13 +7,16 @@ import {
   demoClaimStockItem,
   demoCreateCriteria,
   demoCreateFamilyGroup,
+  demoCreateRoutineTemplate,
   demoCreateStockItem,
   demoJoinFamilyWithCode,
   demoLeaveFamilyGroup,
   demoLookupInviteCode,
   demoRemoveFamilyMember,
   demoResetInviteLink,
+  demoResetRoutineRunCycle,
   demoSetStockItemState,
+  demoToggleRoutineRunItem,
   getDemoFamilySnapshot,
   resetDemoState,
 } from '../src/lib/demoStore.ts';
@@ -105,4 +108,61 @@ test('demo criteria and stock items enforce private visibility isolation and sta
   assert.equal(restocked?.claimedByUid, null);
   assert.equal(restocked?.requestedByUid, null);
   assert.equal(restocked?.lastRestockedByUid, 'demo_alex');
+});
+
+test('demo routine templates and deterministic runs isolate private routines and toggle steps', () => {
+  resetDemoState('seeded');
+  const famId = 'demo_fam_chopra';
+
+  const dadSnap = getDemoFamilySnapshot(famId, 'demo_dad');
+  const momSnap = getDemoFamilySnapshot(famId, 'demo_mom');
+  assert.ok(dadSnap.routineTemplates.some((t) => t.id === 'tpl_private_dad'));
+  assert.equal(
+    momSnap.routineTemplates.some((t) => t.id === 'tpl_private_dad'),
+    false,
+  );
+
+  const tplId = demoCreateRoutineTemplate(famId, 'demo_dad', {
+    title: 'Car Weekly Wash',
+    criteriaId: 'general',
+    visibility: 'family',
+    participantUids: [],
+    schedule: { frequency: 'on_demand', daysOfWeek: null, dueTimeLocal: null },
+    items: [
+      { id: 'c1', title: 'Check tire pressure' },
+      { id: 'c2', title: 'Top up wiper fluid' },
+    ],
+    assigneeUids: ['demo_dad'],
+    holidayBehavior: { mode: 'skip', backupUid: null },
+    isCriticalHealth: false,
+  });
+
+  const snapAfterCreate = getDemoFamilySnapshot(famId, 'demo_dad');
+  const tpl = snapAfterCreate.routineTemplates.find((t) => t.id === tplId)!;
+  assert.ok(tpl);
+
+  demoToggleRoutineRunItem(famId, 'demo_dad', {
+    template: tpl,
+    cycleKey: 'on_demand',
+    effectiveAssigneeUids: ['demo_dad'],
+    skippedReason: null,
+    itemId: 'c1',
+    completed: true,
+  });
+
+  let runSnap = getDemoFamilySnapshot(famId, 'demo_dad').routineRuns.find(
+    (r) => r.id === `${tplId}_on_demand`,
+  );
+  assert.deepEqual(runSnap?.completedItemIds, ['c1']);
+
+  demoResetRoutineRunCycle(famId, 'demo_dad', {
+    template: tpl,
+    cycleKey: 'on_demand',
+    effectiveAssigneeUids: ['demo_dad'],
+  });
+
+  runSnap = getDemoFamilySnapshot(famId, 'demo_dad').routineRuns.find(
+    (r) => r.id === `${tplId}_on_demand`,
+  );
+  assert.deepEqual(runSnap?.completedItemIds, []);
 });

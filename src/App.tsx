@@ -15,6 +15,8 @@ import {
   subscribeFamily,
   subscribeFamilyCriteria,
   subscribeFamilyMembers,
+  subscribeFamilyRoutineRuns,
+  subscribeFamilyRoutineTemplates,
   subscribeFamilyStockItems,
   subscribeUserIndex,
   touchDevicePresence,
@@ -45,6 +47,8 @@ import type {
   CriteriaDoc,
   FamilyDoc,
   FamilyMemberDoc,
+  RoutineRunDoc,
+  RoutineTemplateDoc,
   StockItemDoc,
   UserIndexDoc,
 } from './types/family';
@@ -53,7 +57,7 @@ import { ComingSoonTabView } from './components/ComingSoonTabView';
 import { DemoBar } from './components/DemoBar';
 import { FamilyGroupView } from './components/FamilyGroupView';
 import { HomeDashboardView } from './components/HomeDashboardView';
-import { HubWorkspaceView } from './components/HubWorkspaceView';
+import { HubWorkspaceView, type HubSection } from './components/HubWorkspaceView';
 import { OnboardingView } from './components/OnboardingView';
 import { SignInView } from './components/SignInView';
 import { ToastRegion, type ToastMessage } from './components/ToastRegion';
@@ -82,9 +86,12 @@ export function App() {
   const [members, setMembers] = useState<FamilyMemberDoc[]>([]);
   const [criteria, setCriteria] = useState<CriteriaDoc[]>([]);
   const [stockItems, setStockItems] = useState<StockItemDoc[]>([]);
+  const [routineTemplates, setRoutineTemplates] = useState<RoutineTemplateDoc[]>([]);
+  const [routineRuns, setRoutineRuns] = useState<RoutineRunDoc[]>([]);
   const [loadingGroup, setLoadingGroup] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [hubSection, setHubSection] = useState<HubSection>('stock');
   const [hubCriteriaFilter, setHubCriteriaFilter] = useState<string>('all');
   const [demoUid, setDemoUid] = useState<string | null>(getInitialDemoUid);
   const [demoTick, setDemoTick] = useState(0);
@@ -165,6 +172,8 @@ export function App() {
         setMembers([]);
         setCriteria([]);
         setStockItems([]);
+        setRoutineTemplates([]);
+        setRoutineRuns([]);
         return;
       }
 
@@ -201,6 +210,8 @@ export function App() {
         setMembers([]);
         setCriteria([]);
         setStockItems([]);
+        setRoutineTemplates([]);
+        setRoutineRuns([]);
         setLoadingGroup(false);
       }
       return;
@@ -223,6 +234,8 @@ export function App() {
       setMembers([]);
       setCriteria([]);
       setStockItems([]);
+      setRoutineTemplates([]);
+      setRoutineRuns([]);
       setLoadingGroup(false);
       try {
         await clearActiveFamily(user.uid, activeFamilyId);
@@ -298,12 +311,40 @@ export function App() {
       },
     );
 
+    const unsubRoutineTemplates = subscribeFamilyRoutineTemplates(
+      activeFamilyId,
+      user.uid,
+      (nextTemplates) => {
+        if (cancelled) return;
+        setRoutineTemplates(nextTemplates);
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) return;
+        notify(friendlyFirebaseError(err), 'error');
+      },
+    );
+
+    const unsubRoutineRuns = subscribeFamilyRoutineRuns(
+      activeFamilyId,
+      user.uid,
+      (nextRuns) => {
+        if (cancelled) return;
+        setRoutineRuns(nextRuns);
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) return;
+        notify(friendlyFirebaseError(err), 'error');
+      },
+    );
+
     return () => {
       cancelled = true;
       unsubFamily();
       unsubMembers();
       unsubCriteria();
       unsubStockItems();
+      unsubRoutineTemplates();
+      unsubRoutineRuns();
     };
   }, [activeFamilyId, isDemoMode, notify, user]);
 
@@ -342,6 +383,8 @@ export function App() {
         members: [] as FamilyMemberDoc[],
         criteria: [] as CriteriaDoc[],
         stockItems: [] as StockItemDoc[],
+        routineTemplates: [] as RoutineTemplateDoc[],
+        routineRuns: [] as RoutineRunDoc[],
         denied: false,
       };
     }
@@ -371,6 +414,7 @@ export function App() {
       sessionStorage.setItem(DEMO_UID_STORAGE_KEY, startUid);
       setDemoUid(startUid);
       setActiveTab('home');
+      setHubSection('stock');
       setHubCriteriaFilter('all');
       setSimulatedUpdate(null);
       setDemoReleaseOverride(null);
@@ -464,6 +508,8 @@ export function App() {
     activeMembers: FamilyMemberDoc[],
     activeCriteria: CriteriaDoc[],
     activeStockItems: StockItemDoc[],
+    activeRoutineTemplates: RoutineTemplateDoc[],
+    activeRoutineRuns: RoutineRunDoc[],
   ) => {
     if (activeTab === 'home') {
       return (
@@ -474,7 +520,10 @@ export function App() {
           members={activeMembers}
           criteria={activeCriteria}
           stockItems={activeStockItems}
-          onOpenHubTab={(criteriaId) => {
+          routineTemplates={activeRoutineTemplates}
+          routineRuns={activeRoutineRuns}
+          onOpenHubTab={(section, criteriaId) => {
+            if (section) setHubSection(section);
             setHubCriteriaFilter(criteriaId ?? 'all');
             setActiveTab('hub');
           }}
@@ -493,6 +542,10 @@ export function App() {
           members={activeMembers}
           criteria={activeCriteria}
           stockItems={activeStockItems}
+          routineTemplates={activeRoutineTemplates}
+          routineRuns={activeRoutineRuns}
+          activeSection={hubSection}
+          onSelectSection={setHubSection}
           selectedCriteriaFilter={hubCriteriaFilter}
           onSelectCriteriaFilter={setHubCriteriaFilter}
           onNotify={notify}
@@ -545,6 +598,8 @@ export function App() {
         demoSnapshot.members,
         demoSnapshot.criteria,
         demoSnapshot.stockItems,
+        demoSnapshot.routineTemplates,
+        demoSnapshot.routineRuns,
       );
     }
   } else if (!authReady || (user && activeFamilyId && loadingGroup && !family)) {
@@ -600,6 +655,8 @@ export function App() {
         members,
         criteria,
         stockItems,
+        routineTemplates,
+        routineRuns,
       );
     }
   }
@@ -613,12 +670,12 @@ export function App() {
           onResetSeeded={() => handleLaunchDemo('seeded')}
           onSimulateUpdate={() => {
             setSimulatedUpdate({
-              version: '0.3.1',
-              commit: 'demo301',
-              buildId: '0.3.1+demo301',
+              version: '0.4.1',
+              commit: 'demo401',
+              buildId: '0.4.1+demo401',
               builtAt: new Date().toISOString(),
             });
-            notify('Simulated new release v0.3.1 available.', 'info');
+            notify('Simulated new release v0.4.1 available.', 'info');
           }}
           onExitDemo={handleExitDemo}
         />
