@@ -142,9 +142,21 @@ export function subscribeUserIndex(
   );
 }
 
-export async function clearActiveFamily(uid: string): Promise<void> {
+export async function clearActiveFamily(
+  uid: string,
+  expectedFamilyId?: string,
+): Promise<void> {
   const database = requireDb();
-  await updateDoc(doc(database, 'users', uid), {
+  const userRef = doc(database, 'users', uid);
+  if (expectedFamilyId) {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) return;
+    const current = snap.data() as UserIndexDoc;
+    if (current.activeFamilyId !== expectedFamilyId) {
+      return;
+    }
+  }
+  await updateDoc(userRef, {
     activeFamilyId: null,
     updatedAt: serverTimestamp(),
   });
@@ -213,7 +225,12 @@ export async function createFamilyGroup(user: User, rawFamilyName: string): Prom
     expiresAt: makeExpiryTimestamp(),
   });
 
-  batch.set(doc(database, 'users', user.uid), {
+  // Commit family, admin member, invite, and default topics BEFORE updating
+  // users/{uid}.activeFamilyId so real-time listeners never race an in-flight batch.
+  await batch.commit();
+  await ensureDefaultCriteria(familyRef.id, user.uid);
+
+  await setDoc(doc(database, 'users', user.uid), {
     uid: user.uid,
     email,
     displayName: safeName,
@@ -222,8 +239,6 @@ export async function createFamilyGroup(user: User, rawFamilyName: string): Prom
     updatedAt: serverTimestamp(),
   });
 
-  await batch.commit();
-  await ensureDefaultCriteria(familyRef.id, user.uid);
   return familyRef.id;
 }
 
@@ -244,9 +259,7 @@ export async function joinFamilyWithCode(user: User, rawCode: string): Promise<s
   const email = (user.email ?? '').slice(0, 120);
   const photoURL = user.photoURL ?? null;
 
-  const batch = writeBatch(database);
-
-  batch.set(doc(database, 'families', preview.familyId, 'members', user.uid), {
+  await setDoc(doc(database, 'families', preview.familyId, 'members', user.uid), {
     uid: user.uid,
     displayName: safeName,
     email,
@@ -259,7 +272,8 @@ export async function joinFamilyWithCode(user: User, rawCode: string): Promise<s
     updatedAt: serverTimestamp(),
   });
 
-  batch.set(doc(database, 'users', user.uid), {
+  // Only point activeFamilyId at the joined family after membership is confirmed on the server.
+  await setDoc(doc(database, 'users', user.uid), {
     uid: user.uid,
     email,
     displayName: safeName,
@@ -268,7 +282,6 @@ export async function joinFamilyWithCode(user: User, rawCode: string): Promise<s
     updatedAt: serverTimestamp(),
   });
 
-  await batch.commit();
   return preview.familyId;
 }
 
@@ -281,7 +294,13 @@ export function subscribeFamily(
   return onSnapshot(
     doc(database, 'families', familyId),
     (snap) => {
-      onData(snap.exists() ? { id: snap.id, ...(snap.data() as FamilyDoc) } : null);
+      if (!snap.exists()) {
+        // Never clear activeFamilyId based solely on an uncached offline/initial miss.
+        if (snap.metadata.fromCache) return;
+        onData(null);
+        return;
+      }
+      onData({ id: snap.id, ...(snap.data() as FamilyDoc) });
     },
     onError,
   );
@@ -378,29 +397,45 @@ export async function renameFamilyGroup(
   await batch.commit();
 }
 
-export async function ensureDefaultCriteria(familyId: string, uid: string): Promise<void> {
-  const database = requireDb();
-  const criteriaCol = collection(database, 'families', familyId, 'criteria');
-  const existing = await getDocs(criteriaCol);
-  const existingIds = new Set(existing.docs.map((d) => d.id));
-  const missing = BUILT_IN_CRITERIA_DEFS.filter((def) => !existingIds.has(def.id));
-  if (missing.length === 0) return;
+const inFlightCriteriaSeeds = new Map<string, Promise<void>>();
 
-  const batch = writeBatch(database);
-  for (const def of missing) {
-    batch.set(doc(criteriaCol, def.id), {
-      name: def.name,
-      emoji: def.emoji,
-      accentColor: def.accentColor,
-      isBuiltIn: true,
-      archived: false,
-      sortOrder: def.sortOrder,
-      createdByUid: uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+export async function ensureDefaultCriteria(familyId: string, uid: string): Promise<void> {
+  const existingPromise = inFlightCriteriaSeeds.get(familyId);
+  if (existingPromise) {
+    return existingPromise;
   }
-  await batch.commit();
+
+  const promise = (async () => {
+    const database = requireDb();
+    const criteriaCol = collection(database, 'families', familyId, 'criteria');
+    const existing = await getDocs(criteriaCol);
+    const existingIds = new Set(existing.docs.map((d) => d.id));
+    const missing = BUILT_IN_CRITERIA_DEFS.filter((def) => !existingIds.has(def.id));
+    if (missing.length === 0) return;
+
+    const batch = writeBatch(database);
+    for (const def of missing) {
+      batch.set(doc(criteriaCol, def.id), {
+        name: def.name,
+        emoji: def.emoji,
+        accentColor: def.accentColor,
+        isBuiltIn: true,
+        archived: false,
+        sortOrder: def.sortOrder,
+        createdByUid: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  })();
+
+  inFlightCriteriaSeeds.set(familyId, promise);
+  try {
+    await promise;
+  } finally {
+    inFlightCriteriaSeeds.delete(familyId);
+  }
 }
 
 export function subscribeFamilyCriteria(

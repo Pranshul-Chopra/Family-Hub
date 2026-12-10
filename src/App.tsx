@@ -209,6 +209,14 @@ export function App() {
     setLoadingGroup(true);
     let cancelled = false;
 
+    const isPermissionDeniedError = (err: unknown) =>
+      Boolean(
+        err &&
+          typeof err === 'object' &&
+          'code' in err &&
+          String((err as { code: unknown }).code) === 'permission-denied',
+      );
+
     const handleRemovedOrDenied = async (reason: string) => {
       if (cancelled) return;
       setFamily(null);
@@ -217,7 +225,7 @@ export function App() {
       setStockItems([]);
       setLoadingGroup(false);
       try {
-        await clearActiveFamily(user.uid);
+        await clearActiveFamily(user.uid, activeFamilyId);
       } catch {
         // Ignore if already cleared.
       }
@@ -235,12 +243,7 @@ export function App() {
         }
       },
       (err) => {
-        if (
-          err &&
-          typeof err === 'object' &&
-          'code' in err &&
-          String((err as { code: unknown }).code) === 'permission-denied'
-        ) {
+        if (isPermissionDeniedError(err)) {
           void handleRemovedOrDenied('You were removed from the family group.');
         } else {
           setLoadingGroup(false);
@@ -260,12 +263,7 @@ export function App() {
         }
       },
       (err) => {
-        if (
-          err &&
-          typeof err === 'object' &&
-          'code' in err &&
-          String((err as { code: unknown }).code) === 'permission-denied'
-        ) {
+        if (isPermissionDeniedError(err)) {
           void handleRemovedOrDenied('You were removed from the family group.');
         }
       },
@@ -282,6 +280,7 @@ export function App() {
         }
       },
       (err) => {
+        if (isPermissionDeniedError(err)) return;
         notify(friendlyFirebaseError(err), 'error');
       },
     );
@@ -294,6 +293,7 @@ export function App() {
         setStockItems(nextItems);
       },
       (err) => {
+        if (isPermissionDeniedError(err)) return;
         notify(friendlyFirebaseError(err), 'error');
       },
     );
