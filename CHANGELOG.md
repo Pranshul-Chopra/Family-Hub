@@ -2,6 +2,10 @@
 
 All notable updates to Family Hub are tracked here.
 
+## [v0.3.1] - 2026-12-10
+
+- Fix family creation and join listener race condition
+
 ## [v0.3.0] - 2026-12-09
 
 - Implement Phase 3 Flexible Criteria and Unified Stock List
