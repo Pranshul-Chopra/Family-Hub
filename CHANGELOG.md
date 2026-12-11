@@ -2,6 +2,10 @@
 
 All notable updates to Family Hub are tracked here.
 
+## [v0.4.2] - 2026-12-11
+
+- Wire Firebase App Check and strict client photoURL hardening
+
 ## [v0.4.1] - 2026-12-11
 
 - Harden security rules, offline sync, and bundle splitting
