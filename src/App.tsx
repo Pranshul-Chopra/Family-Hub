@@ -720,17 +720,17 @@ export function App() {
           <DemoBar
             activeUid={activeDemoPersona.uid}
             personas={demoBackend.DEMO_PERSONAS}
-            nextVersionLabel="0.4.2"
+            nextVersionLabel="0.4.3"
             onSelectPersona={handleSelectDemoPersona}
             onResetSeeded={() => void handleLaunchDemo('seeded')}
             onSimulateUpdate={() => {
               setSimulatedUpdate({
-                version: '0.4.2',
-                commit: 'demo402',
-                buildId: '0.4.2+demo402',
+                version: '0.4.3',
+                commit: 'demo403',
+                buildId: '0.4.3+demo403',
                 builtAt: new Date().toISOString(),
               });
-              notify('Simulated new release v0.4.2 available.', 'info');
+              notify('Simulated new release v0.4.3 available.', 'info');
             }}
             onExitDemo={handleExitDemo}
           />

@@ -25,7 +25,7 @@ import {
   resolveRoutineRunForDate,
 } from '../lib/routineHelpers';
 import { getStoreSpotlightItems, resolveCriteriaDisplay } from '../lib/stockHelpers';
-import { friendlyFirebaseError } from '../lib/validation';
+import { friendlyFirebaseError, safeHttpsUrl } from '../lib/validation';
 import { HolidayEditorDialog } from './HolidayEditorDialog';
 import { ModalDialog } from './ModalDialog';
 import { StatusEditorDialog } from './StatusEditorDialog';
@@ -419,6 +419,8 @@ export function HomeDashboardView({
                 preResolvedRoutines,
               );
 
+              const safePhoto = safeHttpsUrl(member.photoURL);
+
               return (
                 <li key={member.uid} className="status-card-item">
                   <button
@@ -434,9 +436,9 @@ export function HomeDashboardView({
                   >
                     <div className="status-card-top">
                       <div className="member-main">
-                        {member.photoURL && !imgErrors[member.uid] ? (
+                        {safePhoto && !imgErrors[member.uid] ? (
                           <img
-                            src={member.photoURL}
+                            src={safePhoto}
                             alt=""
                             className="avatar-md"
                             referrerPolicy="no-referrer"

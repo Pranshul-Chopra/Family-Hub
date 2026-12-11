@@ -4,6 +4,7 @@ import {
   formatInviteCode,
   INVITE_CODE_REGEX,
   normalizeInviteCode,
+  safeHttpsUrl,
   validateFamilyName,
   validateInviteCodeInput,
 } from '../src/lib/validation.ts';
@@ -34,4 +35,16 @@ test('validateFamilyName enforces non-empty and 60-character limit', () => {
   assert.equal(validateFamilyName('Chopra Family'), null);
   assert.notEqual(validateFamilyName('   '), null);
   assert.notEqual(validateFamilyName('A'.repeat(61)), null);
+});
+
+test('safeHttpsUrl allows clean https URLs and rejects unsafe schemes or whitespace', () => {
+  assert.equal(
+    safeHttpsUrl('https://lh3.googleusercontent.com/a/avatar'),
+    'https://lh3.googleusercontent.com/a/avatar',
+  );
+  assert.equal(safeHttpsUrl('http://example.com/a.png'), null);
+  assert.equal(safeHttpsUrl('javascript:alert(1)'), null);
+  assert.equal(safeHttpsUrl('data:text/html,<script>alert(1)</script>'), null);
+  assert.equal(safeHttpsUrl('https://example.com/a b.png'), null);
+  assert.equal(safeHttpsUrl(null), null);
 });

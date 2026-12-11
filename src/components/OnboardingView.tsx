@@ -5,6 +5,7 @@ import {
   formatInviteCode,
   friendlyFirebaseError,
   normalizeInviteCode,
+  safeHttpsUrl,
   validateFamilyName,
   validateInviteCodeInput,
 } from '../lib/validation';
@@ -144,8 +145,13 @@ export function OnboardingView({
     <div className="page-shell">
       <header className="top-bar">
         <div className="user-pill">
-          {user.photoURL ? (
-            <img src={user.photoURL} alt="" className="avatar-sm" referrerPolicy="no-referrer" />
+          {safeHttpsUrl(user.photoURL) ? (
+            <img
+              src={safeHttpsUrl(user.photoURL)!}
+              alt=""
+              className="avatar-sm"
+              referrerPolicy="no-referrer"
+            />
           ) : (
             <span className="avatar-fallback avatar-sm" aria-hidden="true">
               {(user.displayName || user.email || 'F').charAt(0).toUpperCase()}

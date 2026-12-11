@@ -1,5 +1,10 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
+  initializeAppCheck,
+  ReCaptchaV3Provider,
+  type AppCheck,
+} from 'firebase/app-check';
+import {
   connectAuthEmulator,
   getAuth,
   GoogleAuthProvider,
@@ -15,6 +20,7 @@ import {
 } from 'firebase/firestore';
 
 const useEmulators = import.meta.env.VITE_USE_EMULATORS === 'true';
+const recaptchaSiteKey = (import.meta.env.VITE_FIREBASE_RECAPTCHA_SITE_KEY || '').trim();
 const firestoreDatabaseId =
   import.meta.env.VITE_FIREBASE_DATABASE_ID || (useEmulators ? '(default)' : 'family-hub');
 
@@ -36,12 +42,35 @@ export const isFirebaseConfigured = Boolean(
 );
 
 let app: FirebaseApp | null = null;
+let appCheck: AppCheck | null = null;
 let auth: Auth | null = null;
 let db: Firestore | null = null;
 let googleProvider: GoogleAuthProvider | null = null;
 
+export const isAppCheckConfigured = Boolean(recaptchaSiteKey && !useEmulators);
+
 if (isFirebaseConfigured) {
   app = initializeApp(firebaseConfig);
+
+  if (isAppCheckConfigured && typeof window !== 'undefined') {
+    if (import.meta.env.DEV && import.meta.env.VITE_APPCHECK_DEBUG_TOKEN) {
+      (
+        window as Window & { FIREBASE_APPCHECK_DEBUG_TOKEN?: string | boolean }
+      ).FIREBASE_APPCHECK_DEBUG_TOKEN =
+        import.meta.env.VITE_APPCHECK_DEBUG_TOKEN === 'true'
+          ? true
+          : import.meta.env.VITE_APPCHECK_DEBUG_TOKEN;
+    }
+    try {
+      appCheck = initializeAppCheck(app, {
+        provider: new ReCaptchaV3Provider(recaptchaSiteKey),
+        isTokenAutoRefreshEnabled: true,
+      });
+    } catch (err) {
+      console.warn('Firebase App Check initialization failed:', err);
+    }
+  }
+
   auth = getAuth(app);
 
   // Real-time onSnapshot listeners and persistentLocalCache are required for live 4-device sync and offline resilience.
@@ -68,4 +97,4 @@ if (isFirebaseConfigured) {
   }
 }
 
-export { app, auth, db, googleProvider, useEmulators };
+export { app, appCheck, auth, db, googleProvider, useEmulators };

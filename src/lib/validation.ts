@@ -70,6 +70,18 @@ export function buildInviteUrl(code: string): string {
   return url.toString();
 }
 
+export function safeHttpsUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048 || /\s/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function clearInviteFromUrl(): void {
   if (typeof window === 'undefined') return;
   const url = new URL(window.location.href);

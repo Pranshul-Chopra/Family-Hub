@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { formatLastSeenShort } from '../lib/statusHelpers';
+import { safeHttpsUrl } from '../lib/validation';
 import type { FamilyMemberDoc } from '../types/family';
 
 interface MemberRowProps {
@@ -12,13 +13,14 @@ interface MemberRowProps {
 export function MemberRow({ member, isSelf, viewerIsAdmin, onManage }: MemberRowProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const initial = (member.displayName || member.email || 'F').charAt(0).toUpperCase();
+  const safePhoto = safeHttpsUrl(member.photoURL);
 
   return (
     <li className="member-item">
       <div className="member-main">
-        {member.photoURL && !imgFailed ? (
+        {safePhoto && !imgFailed ? (
           <img
-            src={member.photoURL}
+            src={safePhoto}
             alt=""
             className="avatar-md"
             referrerPolicy="no-referrer"
