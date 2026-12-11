@@ -1,15 +1,18 @@
 import type { User } from 'firebase/auth';
 import {
+  arrayRemove,
+  arrayUnion,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   orderBy,
   query,
-  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -40,12 +43,15 @@ import type {
   UserIndexDoc,
 } from '../types/family';
 import {
+  getActiveRoutineCycleKeys,
+  getCycleKeyForSchedule,
   getRoutineRunDocId,
   mergeRoutineSnapshots,
   normalizeDueTimeLocal,
   sanitizeRoutineItems,
   sortRoutineTemplates,
 } from './routineHelpers';
+import { getTodayCalendarDate } from './statusHelpers';
 import {
   BUILT_IN_CRITERIA_DEFS,
   mergeStockSnapshots,
@@ -62,6 +68,17 @@ function requireDb() {
     throw new Error('Firebase is not configured yet.');
   }
   return db;
+}
+
+async function commitOfflineFriendly(promise: Promise<void>): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    // Firestore persists local writes in IndexedDB and syncs automatically when reconnected.
+    void promise.catch((err) => {
+      console.warn('Queued offline Firestore write failed when syncing:', err);
+    });
+    return;
+  }
+  await promise;
 }
 
 export function detectDeviceLabel(): string {
@@ -238,12 +255,22 @@ export async function createFamilyGroup(user: User, rawFamilyName: string): Prom
     expiresAt: makeExpiryTimestamp(),
   });
 
-  // Commit family, admin member, invite, and default topics BEFORE updating
-  // users/{uid}.activeFamilyId so real-time listeners never race an in-flight batch.
-  await batch.commit();
-  await ensureDefaultCriteria(familyRef.id, user.uid);
+  for (const def of BUILT_IN_CRITERIA_DEFS) {
+    batch.set(doc(database, 'families', familyRef.id, 'criteria', def.id), {
+      name: def.name,
+      emoji: def.emoji,
+      accentColor: def.accentColor,
+      isBuiltIn: true,
+      archived: false,
+      sortOrder: def.sortOrder,
+      createdByUid: user.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
 
-  await setDoc(doc(database, 'users', user.uid), {
+  // Commit family, admin member, invite, default topics, and users pointer in one atomic batch.
+  batch.set(doc(database, 'users', user.uid), {
     uid: user.uid,
     email,
     displayName: safeName,
@@ -251,6 +278,8 @@ export async function createFamilyGroup(user: User, rawFamilyName: string): Prom
     activeFamilyId: familyRef.id,
     updatedAt: serverTimestamp(),
   });
+
+  await batch.commit();
 
   return familyRef.id;
 }
@@ -272,7 +301,8 @@ export async function joinFamilyWithCode(user: User, rawCode: string): Promise<s
   const email = (user.email ?? '').slice(0, 120);
   const photoURL = user.photoURL ?? null;
 
-  await setDoc(doc(database, 'families', preview.familyId, 'members', user.uid), {
+  const batch = writeBatch(database);
+  batch.set(doc(database, 'families', preview.familyId, 'members', user.uid), {
     uid: user.uid,
     displayName: safeName,
     email,
@@ -285,8 +315,7 @@ export async function joinFamilyWithCode(user: User, rawCode: string): Promise<s
     updatedAt: serverTimestamp(),
   });
 
-  // Only point activeFamilyId at the joined family after membership is confirmed on the server.
-  await setDoc(doc(database, 'users', user.uid), {
+  batch.set(doc(database, 'users', user.uid), {
     uid: user.uid,
     email,
     displayName: safeName,
@@ -294,6 +323,8 @@ export async function joinFamilyWithCode(user: User, rawCode: string): Promise<s
     activeFamilyId: preview.familyId,
     updatedAt: serverTimestamp(),
   });
+
+  await batch.commit();
 
   return preview.familyId;
 }
@@ -482,17 +513,19 @@ export async function createCriteria(
   if (!name) throw new Error('Topic name is required.');
 
   const criteriaRef = doc(collection(database, 'families', familyId, 'criteria'));
-  await setDoc(criteriaRef, {
-    name,
-    emoji: input.emoji.trim().slice(0, 8) || '📌',
-    accentColor: sanitizeHexColor(input.accentColor),
-    isBuiltIn: false,
-    archived: false,
-    sortOrder: Math.max(0, Math.min(10_000, Math.round(sortOrder))),
-    createdByUid: uid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+  await commitOfflineFriendly(
+    setDoc(criteriaRef, {
+      name,
+      emoji: input.emoji.trim().slice(0, 8) || '📌',
+      accentColor: sanitizeHexColor(input.accentColor),
+      isBuiltIn: false,
+      archived: false,
+      sortOrder: Math.max(0, Math.min(10_000, Math.round(sortOrder))),
+      createdByUid: uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
   return criteriaRef.id;
 }
 
@@ -521,10 +554,10 @@ export async function updateCriteria(
     payload.archived = Boolean(updates.archived);
   }
 
-  await updateDoc(doc(database, 'families', familyId, 'criteria', criteriaId), payload);
+  await commitOfflineFriendly(updateDoc(doc(database, 'families', familyId, 'criteria', criteriaId), payload));
 }
 
-// Dual real-time onSnapshot listeners keep family-shared and personal/private stock items synced offline and live across phones.
+// Split family stock listeners into uncapped active requests/low items plus capped recent stocked history.
 export function subscribeFamilyStockItems(
   familyId: string,
   uid: string,
@@ -534,17 +567,36 @@ export function subscribeFamilyStockItems(
   const database = requireDb();
   const itemsCol = collection(database, 'families', familyId, 'stockItems');
 
-  let familyItems: StockItemDoc[] = [];
+  let familyNeeded: StockItemDoc[] = [];
+  let familyStocked: StockItemDoc[] = [];
   let privateItems: StockItemDoc[] = [];
 
   const emit = () => {
-    onData(mergeStockSnapshots(familyItems, privateItems));
+    onData(mergeStockSnapshots([...familyNeeded, ...familyStocked], privateItems));
   };
 
-  const unsubFamily = onSnapshot(
-    query(itemsCol, where('visibility', '==', 'family')),
+  const unsubFamilyNeeded = onSnapshot(
+    query(itemsCol, where('visibility', '==', 'family'), where('stockState', 'in', ['requested', 'low'])),
     (snapshot) => {
-      familyItems = snapshot.docs.map((d) => ({
+      familyNeeded = snapshot.docs.map((d) => ({
+        ...(d.data() as Omit<StockItemDoc, 'id'>),
+        id: d.id,
+      }));
+      emit();
+    },
+    onError,
+  );
+
+  const unsubFamilyStocked = onSnapshot(
+    query(
+      itemsCol,
+      where('visibility', '==', 'family'),
+      where('stockState', '==', 'in_stock'),
+      orderBy('updatedAt', 'desc'),
+      limit(80),
+    ),
+    (snapshot) => {
+      familyStocked = snapshot.docs.map((d) => ({
         ...(d.data() as Omit<StockItemDoc, 'id'>),
         id: d.id,
       }));
@@ -570,7 +622,8 @@ export function subscribeFamilyStockItems(
   );
 
   return () => {
-    unsubFamily();
+    unsubFamilyNeeded();
+    unsubFamilyStocked();
     unsubPrivate();
   };
 }
@@ -591,24 +644,26 @@ export async function createStockItem(
   const isRequested = input.stockState === 'requested';
   const isStocked = input.stockState === 'in_stock';
 
-  await setDoc(itemRef, {
-    name,
-    criteriaId: input.criteriaId.trim().slice(0, 64) || 'general',
-    visibility: input.visibility,
-    participantUids: participants,
-    stockState: input.stockState,
-    unitLabel,
-    requestNote: isStocked ? null : requestNote,
-    urgency: isStocked ? 'normal' : input.urgency,
-    isTrackedStaple: Boolean(input.isTrackedStaple),
-    requestedByUid: isRequested ? uid : null,
-    claimedByUid: null,
-    lastRestockedByUid: isStocked ? uid : null,
-    lastRestockedAt: isStocked ? serverTimestamp() : null,
-    createdByUid: uid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+  await commitOfflineFriendly(
+    setDoc(itemRef, {
+      name,
+      criteriaId: input.criteriaId.trim().slice(0, 64) || 'general',
+      visibility: input.visibility,
+      participantUids: participants,
+      stockState: input.stockState,
+      unitLabel,
+      requestNote: isStocked ? null : requestNote,
+      urgency: isStocked ? 'normal' : input.urgency,
+      isTrackedStaple: Boolean(input.isTrackedStaple),
+      requestedByUid: isRequested ? uid : null,
+      claimedByUid: null,
+      lastRestockedByUid: isStocked ? uid : null,
+      lastRestockedAt: isStocked ? serverTimestamp() : null,
+      createdByUid: uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
 
   return itemRef.id;
 }
@@ -618,6 +673,7 @@ export async function updateStockItemDetails(
   uid: string,
   itemId: string,
   input: StockItemInput,
+  existingItem?: StockItemDoc,
 ): Promise<void> {
   const database = requireDb();
   const name = input.name.trim().slice(0, 80);
@@ -625,7 +681,11 @@ export async function updateStockItemDetails(
 
   const unitLabel = input.unitLabel?.trim().slice(0, 40) || null;
   const requestNote = input.requestNote?.trim().slice(0, 140) || null;
-  const participants = normalizeParticipantUids(input.visibility, uid, input.participantUids);
+  const ownerUid = existingItem?.createdByUid || uid;
+  const participants = normalizeParticipantUids(input.visibility, ownerUid, [
+    uid,
+    ...input.participantUids,
+  ]);
   const isStocked = input.stockState === 'in_stock';
 
   const payload: Record<string, unknown> = {
@@ -642,15 +702,19 @@ export async function updateStockItemDetails(
   };
 
   if (input.stockState === 'requested') {
-    payload.requestedByUid = uid;
-  } else if (isStocked) {
+    if (!existingItem || existingItem.stockState !== 'requested' || !existingItem.requestedByUid) {
+      payload.requestedByUid = uid;
+    }
+  } else if (input.stockState === 'low') {
+    payload.requestedByUid = null;
+  } else {
     payload.requestedByUid = null;
     payload.claimedByUid = null;
     payload.lastRestockedByUid = uid;
     payload.lastRestockedAt = serverTimestamp();
   }
 
-  await updateDoc(doc(database, 'families', familyId, 'stockItems', itemId), payload);
+  await commitOfflineFriendly(updateDoc(doc(database, 'families', familyId, 'stockItems', itemId), payload));
 }
 
 export async function setStockItemState(
@@ -691,7 +755,7 @@ export async function setStockItemState(
     payload.lastRestockedAt = serverTimestamp();
   }
 
-  await updateDoc(doc(database, 'families', familyId, 'stockItems', itemId), payload);
+  await commitOfflineFriendly(updateDoc(doc(database, 'families', familyId, 'stockItems', itemId), payload));
 }
 
 export async function claimStockItem(
@@ -701,15 +765,17 @@ export async function claimStockItem(
   claimed: boolean,
 ): Promise<void> {
   const database = requireDb();
-  await updateDoc(doc(database, 'families', familyId, 'stockItems', itemId), {
-    claimedByUid: claimed ? uid : null,
-    updatedAt: serverTimestamp(),
-  });
+  await commitOfflineFriendly(
+    updateDoc(doc(database, 'families', familyId, 'stockItems', itemId), {
+      claimedByUid: claimed ? uid : null,
+      updatedAt: serverTimestamp(),
+    }),
+  );
 }
 
 export async function deleteStockItem(familyId: string, itemId: string): Promise<void> {
   const database = requireDb();
-  await deleteDoc(doc(database, 'families', familyId, 'stockItems', itemId));
+  await commitOfflineFriendly(deleteDoc(doc(database, 'families', familyId, 'stockItems', itemId)));
 }
 
 // Dual real-time onSnapshot listeners keep shared and personal routine templates synced live and offline.
@@ -763,15 +829,17 @@ export function subscribeFamilyRoutineTemplates(
   };
 }
 
-// Dual capped real-time listeners load latest cycle runs cleanly within Spark free-tier read quotas.
+// Query shared runs by active cycle keys so monthly/on_demand runs never drop off; cap personal runs cleanly.
 export function subscribeFamilyRoutineRuns(
   familyId: string,
   uid: string,
   onData: (runs: RoutineRunDoc[]) => void,
   onError: (err: unknown) => void,
+  todayIso = getTodayCalendarDate(),
 ): Unsubscribe {
   const database = requireDb();
   const runsCol = collection(database, 'families', familyId, 'routineRuns');
+  const activeCycleKeys = getActiveRoutineCycleKeys(todayIso);
 
   let familyRuns: RoutineRunDoc[] = [];
   let privateRuns: RoutineRunDoc[] = [];
@@ -781,7 +849,7 @@ export function subscribeFamilyRoutineRuns(
   };
 
   const unsubFamily = onSnapshot(
-    query(runsCol, where('visibility', '==', 'family'), orderBy('updatedAt', 'desc'), limit(60)),
+    query(runsCol, where('visibility', '==', 'family'), where('cycleKey', 'in', activeCycleKeys)),
     (snapshot) => {
       familyRuns = snapshot.docs.map((d) => ({
         ...(d.data() as Omit<RoutineRunDoc, 'id'>),
@@ -798,7 +866,7 @@ export function subscribeFamilyRoutineRuns(
       where('visibility', '==', 'private'),
       where('participantUids', 'array-contains', uid),
       orderBy('updatedAt', 'desc'),
-      limit(60),
+      limit(120),
     ),
     (snapshot) => {
       privateRuns = snapshot.docs.map((d) => ({
@@ -816,14 +884,18 @@ export function subscribeFamilyRoutineRuns(
   };
 }
 
-function buildSanitizedRoutinePayload(uid: string, input: RoutineTemplateInput) {
+function buildSanitizedRoutinePayload(ownerUid: string, input: RoutineTemplateInput, extraUid?: string) {
   const title = input.title.trim().slice(0, 80);
   if (!title) throw new Error('Routine title is required.');
 
   const items = sanitizeRoutineItems(input.items);
   if (items.length === 0) throw new Error('Add at least one checklist step.');
 
-  const participants = normalizeParticipantUids(input.visibility, uid, input.participantUids);
+  const participants = normalizeParticipantUids(
+    input.visibility,
+    ownerUid,
+    extraUid ? [extraUid, ...input.participantUids] : input.participantUids,
+  );
   const days =
     input.schedule.frequency === 'weekly' && input.schedule.daysOfWeek?.length
       ? Array.from(
@@ -867,13 +939,15 @@ export async function createRoutineTemplate(
   const payload = buildSanitizedRoutinePayload(uid, input);
   const tplRef = doc(collection(database, 'families', familyId, 'routineTemplates'));
 
-  await setDoc(tplRef, {
-    ...payload,
-    archived: false,
-    createdByUid: uid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+  await commitOfflineFriendly(
+    setDoc(tplRef, {
+      ...payload,
+      archived: false,
+      createdByUid: uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
   return tplRef.id;
 }
 
@@ -882,14 +956,35 @@ export async function updateRoutineTemplate(
   uid: string,
   templateId: string,
   updates: RoutineTemplateInput & { archived?: boolean },
+  existingTemplate?: RoutineTemplateDoc,
 ): Promise<void> {
   const database = requireDb();
-  const payload = buildSanitizedRoutinePayload(uid, updates);
-  await updateDoc(doc(database, 'families', familyId, 'routineTemplates', templateId), {
-    ...payload,
-    archived: Boolean(updates.archived),
-    updatedAt: serverTimestamp(),
-  });
+  const ownerUid = existingTemplate?.createdByUid || uid;
+  const payload = buildSanitizedRoutinePayload(ownerUid, updates, uid);
+  await commitOfflineFriendly(
+    updateDoc(doc(database, 'families', familyId, 'routineTemplates', templateId), {
+      ...payload,
+      archived: Boolean(updates.archived),
+      updatedAt: serverTimestamp(),
+    }),
+  );
+
+  if (existingTemplate) {
+    const cycleKey = getCycleKeyForSchedule(payload.schedule.frequency, getTodayCalendarDate());
+    const runId = getRoutineRunDocId(templateId, cycleKey);
+    const visChanged =
+      existingTemplate.visibility !== payload.visibility ||
+      existingTemplate.participantUids.join(',') !== payload.participantUids.join(',');
+    if (visChanged) {
+      await commitOfflineFriendly(
+        updateDoc(doc(database, 'families', familyId, 'routineRuns', runId), {
+          visibility: payload.visibility,
+          participantUids: payload.participantUids,
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined),
+      );
+    }
+  }
 }
 
 export async function setRoutineTemplateArchived(
@@ -898,15 +993,17 @@ export async function setRoutineTemplateArchived(
   archived: boolean,
 ): Promise<void> {
   const database = requireDb();
-  await updateDoc(doc(database, 'families', familyId, 'routineTemplates', templateId), {
-    archived: Boolean(archived),
-    updatedAt: serverTimestamp(),
-  });
+  await commitOfflineFriendly(
+    updateDoc(doc(database, 'families', familyId, 'routineTemplates', templateId), {
+      archived: Boolean(archived),
+      updatedAt: serverTimestamp(),
+    }),
+  );
 }
 
 export async function deleteRoutineTemplate(familyId: string, templateId: string): Promise<void> {
   const database = requireDb();
-  await deleteDoc(doc(database, 'families', familyId, 'routineTemplates', templateId));
+  await commitOfflineFriendly(deleteDoc(doc(database, 'families', familyId, 'routineTemplates', templateId)));
 }
 
 export async function toggleRoutineRunItem(
@@ -915,6 +1012,7 @@ export async function toggleRoutineRunItem(
   params: {
     template: RoutineTemplateDoc;
     cycleKey: string;
+    existingRun?: RoutineRunDoc | null;
     effectiveAssigneeUids: string[];
     skippedReason: 'holiday' | null;
     itemId: string;
@@ -925,61 +1023,98 @@ export async function toggleRoutineRunItem(
   const runId = getRoutineRunDocId(params.template.id, params.cycleKey);
   const runRef = doc(database, 'families', familyId, 'routineRuns', runId);
 
-  await runTransaction(database, async (tx) => {
-    const snap = await tx.get(runRef);
-    const existing = snap.exists() ? (snap.data() as Omit<RoutineRunDoc, 'id'>) : null;
+  const runVisibility = params.template.visibility;
+  const runParticipants =
+    runVisibility === 'family' ? [] : [...params.template.participantUids];
+  const validStepIds = new Set(params.template.items.map((item) => item.id));
+  const safeAssignees = params.effectiveAssigneeUids.slice(0, 20);
+  const existing = params.existingRun ?? null;
 
-    const currentCompleted = new Set(existing?.completedItemIds ?? []);
-    const nextChecks: Record<string, RoutineItemCheckEntry> = {
-      ...(existing?.itemChecks ?? {}),
-    };
-
-    if (params.completed) {
-      currentCompleted.add(params.itemId);
-      nextChecks[params.itemId] = {
-        byUid: uid,
-        at: Timestamp.now(),
-      };
-    } else {
-      currentCompleted.delete(params.itemId);
-      delete nextChecks[params.itemId];
-    }
-
-    const baseDoc = {
-      templateId: params.template.id,
-      cycleKey: params.cycleKey,
-      visibility: params.template.visibility,
-      participantUids: normalizeParticipantUids(
-        params.template.visibility,
-        uid,
-        params.template.participantUids,
+  if (!existing) {
+    if (!params.completed) return;
+    await commitOfflineFriendly(
+      setDoc(
+        runRef,
+        {
+          templateId: params.template.id,
+          cycleKey: params.cycleKey,
+          visibility: runVisibility,
+          participantUids: runParticipants,
+          effectiveAssigneeUids: safeAssignees,
+          completedItemIds: arrayUnion(params.itemId),
+          itemChecks: {
+            [params.itemId]: {
+              byUid: uid,
+              at: Timestamp.now(),
+            },
+          },
+          skippedReason: params.skippedReason,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
       ),
-      effectiveAssigneeUids: params.effectiveAssigneeUids.slice(0, 20),
-      completedItemIds: Array.from(currentCompleted),
+    );
+    return;
+  }
+
+  const hasStaleCompleted = existing.completedItemIds.some((id) => !validStepIds.has(id));
+  const hasStaleChecks = Object.keys(existing.itemChecks ?? {}).some((id) => !validStepIds.has(id));
+
+  if (!hasStaleCompleted && !hasStaleChecks) {
+    await commitOfflineFriendly(
+      updateDoc(runRef, {
+        visibility: runVisibility,
+        participantUids: runParticipants,
+        effectiveAssigneeUids: safeAssignees,
+        completedItemIds: params.completed ? arrayUnion(params.itemId) : arrayRemove(params.itemId),
+        [`itemChecks.${params.itemId}`]: params.completed
+          ? {
+              byUid: uid,
+              at: Timestamp.now(),
+            }
+          : deleteField(),
+        skippedReason: params.skippedReason,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    return;
+  }
+
+  const nextCompleted = new Set(existing.completedItemIds.filter((id) => validStepIds.has(id)));
+  const nextChecks: Record<string, RoutineItemCheckEntry> = {};
+  for (const [stepId, entry] of Object.entries(existing.itemChecks ?? {})) {
+    if (validStepIds.has(stepId)) {
+      nextChecks[stepId] = entry;
+    }
+  }
+
+  if (params.completed) {
+    nextCompleted.add(params.itemId);
+    nextChecks[params.itemId] = {
+      byUid: uid,
+      at: Timestamp.now(),
+    };
+  } else {
+    nextCompleted.delete(params.itemId);
+    delete nextChecks[params.itemId];
+  }
+
+  await commitOfflineFriendly(
+    updateDoc(runRef, {
+      visibility: runVisibility,
+      participantUids: runParticipants,
+      effectiveAssigneeUids: safeAssignees,
+      completedItemIds: Array.from(nextCompleted),
       itemChecks: nextChecks,
       skippedReason: params.skippedReason,
       updatedAt: serverTimestamp(),
-    };
-
-    if (!snap.exists()) {
-      tx.set(runRef, baseDoc);
-    } else {
-      tx.update(runRef, {
-        visibility: baseDoc.visibility,
-        participantUids: baseDoc.participantUids,
-        effectiveAssigneeUids: baseDoc.effectiveAssigneeUids,
-        completedItemIds: baseDoc.completedItemIds,
-        itemChecks: baseDoc.itemChecks,
-        skippedReason: baseDoc.skippedReason,
-        updatedAt: serverTimestamp(),
-      });
-    }
-  });
+    }),
+  );
 }
 
 export async function resetRoutineRunCycle(
   familyId: string,
-  uid: string,
+  _uid: string,
   params: {
     template: RoutineTemplateDoc;
     cycleKey: string;
@@ -990,21 +1125,23 @@ export async function resetRoutineRunCycle(
   const runId = getRoutineRunDocId(params.template.id, params.cycleKey);
   const runRef = doc(database, 'families', familyId, 'routineRuns', runId);
 
-  await setDoc(runRef, {
-    templateId: params.template.id,
-    cycleKey: params.cycleKey,
-    visibility: params.template.visibility,
-    participantUids: normalizeParticipantUids(
-      params.template.visibility,
-      uid,
-      params.template.participantUids,
-    ),
-    effectiveAssigneeUids: params.effectiveAssigneeUids.slice(0, 20),
-    completedItemIds: [],
-    itemChecks: {},
-    skippedReason: null,
-    updatedAt: serverTimestamp(),
-  });
+  const runVisibility = params.template.visibility;
+  const runParticipants =
+    runVisibility === 'family' ? [] : [...params.template.participantUids];
+
+  await commitOfflineFriendly(
+    setDoc(runRef, {
+      templateId: params.template.id,
+      cycleKey: params.cycleKey,
+      visibility: runVisibility,
+      participantUids: runParticipants,
+      effectiveAssigneeUids: params.effectiveAssigneeUids.slice(0, 20),
+      completedItemIds: [],
+      itemChecks: {},
+      skippedReason: null,
+      updatedAt: serverTimestamp(),
+    }),
+  );
 }
 
 export async function updateMyStatus(
@@ -1016,11 +1153,13 @@ export async function updateMyStatus(
   const memberRef = doc(database, 'families', familyId, 'members', uid);
 
   if (!input) {
-    await updateDoc(memberRef, {
-      currentStatus: null,
-      lastSeenAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await commitOfflineFriendly(
+      updateDoc(memberRef, {
+        currentStatus: null,
+        lastSeenAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
     return;
   }
 
@@ -1041,19 +1180,21 @@ export async function updateMyStatus(
     expiresAt = Timestamp.fromMillis(now.getTime() + input.expiresInHours * 3_600_000);
   }
 
-  await updateDoc(memberRef, {
-    currentStatus: {
-      availability: input.availability,
-      emoji,
-      label,
-      note: noteTrimmed || null,
-      etaAt,
-      expiresAt,
+  await commitOfflineFriendly(
+    updateDoc(memberRef, {
+      currentStatus: {
+        availability: input.availability,
+        emoji,
+        label,
+        note: noteTrimmed || null,
+        etaAt,
+        expiresAt,
+        updatedAt: serverTimestamp(),
+      },
+      lastSeenAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    },
-    lastSeenAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+    }),
+  );
 }
 
 export async function updateMyHoliday(
@@ -1065,17 +1206,19 @@ export async function updateMyHoliday(
   const memberRef = doc(database, 'families', familyId, 'members', uid);
   const labelTrimmed = input.label?.trim().slice(0, 60) || '';
 
-  await updateDoc(memberRef, {
-    holiday: {
-      active: input.active,
-      startDate: input.active ? input.startDate : null,
-      endDate: input.active ? input.endDate : null,
-      label: input.active && labelTrimmed ? labelTrimmed : null,
+  await commitOfflineFriendly(
+    updateDoc(memberRef, {
+      holiday: {
+        active: input.active,
+        startDate: input.active ? input.startDate : null,
+        endDate: input.active ? input.endDate : null,
+        label: input.active && labelTrimmed ? labelTrimmed : null,
+        updatedAt: serverTimestamp(),
+      },
+      lastSeenAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    },
-    lastSeenAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+    }),
+  );
 }
 
 export async function updateMemberRole(
@@ -1102,6 +1245,21 @@ export async function leaveFamilyGroup(
   isLastMember: boolean,
 ): Promise<void> {
   const database = requireDb();
+
+  let shouldDeleteFamily = false;
+  if (isLastMember) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Reconnect to the internet before deleting the empty family group.');
+    }
+    const serverMembers = await getDocsFromServer(
+      query(collection(database, 'families', familyId, 'members'), limit(2)),
+    );
+    shouldDeleteFamily =
+      serverMembers.docs.length === 1 &&
+      serverMembers.docs[0].id === uid &&
+      serverMembers.docs[0].data()?.role === 'admin';
+  }
+
   const batch = writeBatch(database);
 
   batch.delete(doc(database, 'families', familyId, 'members', uid));
@@ -1110,7 +1268,7 @@ export async function leaveFamilyGroup(
     updatedAt: serverTimestamp(),
   });
 
-  if (isLastMember) {
+  if (shouldDeleteFamily) {
     if (activeInviteCode) {
       batch.delete(doc(database, 'inviteCodes', activeInviteCode));
     }

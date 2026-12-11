@@ -11,6 +11,7 @@ import { ModalDialog } from './ModalDialog';
 interface CriteriaManagerDialogProps {
   open: boolean;
   criteriaList: CriteriaDoc[];
+  viewerIsAdmin?: boolean;
   busy: boolean;
   onCreateCriteria: (input: CriteriaInput, sortOrder: number) => Promise<void>;
   onUpdateCriteria: (
@@ -23,6 +24,7 @@ interface CriteriaManagerDialogProps {
 export function CriteriaManagerDialog({
   open,
   criteriaList,
+  viewerIsAdmin = true,
   busy,
   onCreateCriteria,
   onUpdateCriteria,
@@ -228,22 +230,28 @@ export function CriteriaManagerDialog({
                         </span>
                       </div>
                       <div className="button-row">
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          disabled={busy}
-                          onClick={() => startEditing(topic)}
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          disabled={busy || activeTopics.length <= 1}
-                          onClick={() => void onUpdateCriteria(topic.id, { archived: true })}
-                        >
-                          Archive
-                        </button>
+                        {(!topic.isBuiltIn || viewerIsAdmin) ? (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={busy}
+                              onClick={() => startEditing(topic)}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              disabled={busy || activeTopics.length <= 1}
+                              onClick={() => void onUpdateCriteria(topic.id, { archived: true })}
+                            >
+                              Archive
+                            </button>
+                          </>
+                        ) : (
+                          <span className="member-device">Admin managed</span>
+                        )}
                       </div>
                     </div>
                   )}

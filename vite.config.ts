@@ -79,5 +79,28 @@ export default defineConfig({
   },
   build: {
     target: 'esnext',
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'firebase-firestore',
+              test: /node_modules[\\/]@firebase[\\/]firestore/,
+              priority: 40,
+            },
+            {
+              name: 'firebase-vendor',
+              test: /node_modules[\\/](?:firebase|@firebase)/,
+              priority: 30,
+            },
+            {
+              name: 'react-vendor',
+              test: /node_modules[\\/](?:react|react-dom|scheduler)/,
+              priority: 20,
+            },
+          ],
+        },
+      },
+    },
   },
 });

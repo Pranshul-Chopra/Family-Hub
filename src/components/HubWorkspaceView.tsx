@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import type { ActiveUserProfile, FamilyActions } from '../lib/familyBackend';
+import { useLiveClock } from '../hooks/useLiveClock';
 import type {
   CriteriaDoc,
   CriteriaInput,
@@ -13,10 +14,10 @@ import type {
   StockState,
 } from '../types/family';
 import {
+  indexRoutineRuns,
   resolveRoutineRunForDate,
   type ResolvedRoutineView,
 } from '../lib/routineHelpers';
-import { getTodayCalendarDate } from '../lib/statusHelpers';
 import {
   resolveCriteriaDisplay,
   STOCK_STATE_META,
@@ -74,6 +75,9 @@ export function HubWorkspaceView({
   const [quickName, setQuickName] = useState('');
   const [quickError, setQuickError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pendingStepKeys, setPendingStepKeys] = useState<Record<string, boolean>>({});
+  const { todayIso } = useLiveClock();
+  const viewerIsAdmin = members.find((m) => m.uid === user.uid)?.role === 'admin';
 
   const [topicsModalOpen, setTopicsModalOpen] = useState(false);
   const [itemDialogOpen, setItemDialogOpen] = useState(false);
@@ -150,7 +154,7 @@ export function HubWorkspaceView({
     setBusy(true);
     try {
       if (existingId) {
-        await actions.updateStockItemDetails(family.id, existingId, input);
+        await actions.updateStockItemDetails(family.id, existingId, input, editingItem ?? undefined);
         onNotify(`Updated ${input.name}.`, 'success');
       } else {
         await actions.createStockItem(family.id, input);
@@ -256,7 +260,12 @@ export function HubWorkspaceView({
     setBusy(true);
     try {
       if (existingTemplateId) {
-        await actions.updateRoutineTemplate(family.id, existingTemplateId, input);
+        await actions.updateRoutineTemplate(
+          family.id,
+          existingTemplateId,
+          input,
+          editingRoutine ?? undefined,
+        );
         onNotify(`Updated routine "${input.title}".`, 'success');
       } else {
         await actions.createRoutineTemplate(family.id, input);
@@ -304,11 +313,13 @@ export function HubWorkspaceView({
     itemId: string,
     completed: boolean,
   ) => {
-    setBusy(true);
+    const stepKey = `${view.template.id}_${itemId}`;
+    setPendingStepKeys((prev) => ({ ...prev, [stepKey]: true }));
     try {
       await actions.toggleRoutineRunItem(family.id, {
         template: view.template,
         cycleKey: view.cycleKey,
+        existingRun: view.run,
         effectiveAssigneeUids: view.effectiveAssigneeUids,
         skippedReason: view.pausedOnHoliday ? 'holiday' : null,
         itemId,
@@ -317,7 +328,11 @@ export function HubWorkspaceView({
     } catch (error) {
       onNotify(friendlyFirebaseError(error), 'error');
     } finally {
-      setBusy(false);
+      setPendingStepKeys((prev) => {
+        const next = { ...prev };
+        delete next[stepKey];
+        return next;
+      });
     }
   };
 
@@ -337,11 +352,16 @@ export function HubWorkspaceView({
     }
   };
 
-  const todayIso = getTodayCalendarDate();
-  const activeRoutinesToday = routineTemplates
-    .filter((t) => !t.archived)
-    .map((t) => resolveRoutineRunForDate(t, members, routineRuns, todayIso))
-    .filter((v) => v.scheduledToday && !v.pausedOnHoliday);
+  const runsById = useMemo(() => indexRoutineRuns(routineRuns), [routineRuns]);
+  const memberByUid = useMemo(() => new Map(members.map((m) => [m.uid, m])), [members]);
+  const activeRoutinesToday = useMemo(
+    () =>
+      routineTemplates
+        .filter((t) => !t.archived)
+        .map((t) => resolveRoutineRunForDate(t, members, runsById, todayIso, memberByUid))
+        .filter((v) => v.scheduledToday && !v.pausedOnHoliday),
+    [memberByUid, members, routineTemplates, runsById, todayIso],
+  );
   const doneRoutinesTodayCount = activeRoutinesToday.filter((v) => v.isComplete).length;
 
   const normalizedSearch = searchQuery.trim().toLowerCase();
@@ -572,6 +592,8 @@ export function HubWorkspaceView({
             criteria={criteria}
             templates={routineTemplates}
             runs={routineRuns}
+            todayIso={todayIso}
+            pendingStepKeys={pendingStepKeys}
             selectedCriteriaFilter={selectedCriteriaFilter}
             onSelectCriteriaFilter={onSelectCriteriaFilter}
             busy={busy}
@@ -834,6 +856,7 @@ export function HubWorkspaceView({
       <CriteriaManagerDialog
         open={topicsModalOpen}
         criteriaList={criteria}
+        viewerIsAdmin={Boolean(viewerIsAdmin)}
         busy={busy}
         onCreateCriteria={handleCreateCriteria}
         onUpdateCriteria={handleUpdateCriteria}

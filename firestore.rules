@@ -5,12 +5,12 @@
 // This security rules file assumes the following data structures:
 //
 // Collection: users
-// Document ID: {uid} (Firebase Auth UID)
+// Document ID: {uid} (Firebase Auth UID; requires verified email token)
 // Fields:
 //   - uid: string (required, matches {uid} and request.auth.uid, immutable)
-//   - email: string (required, <= 120 chars, valid email or empty string)
+//   - email: string (required, <= 120 chars, valid email or empty string; must match verified auth token email on create and email updates)
 //   - displayName: string (required, 1..60 chars)
-//   - photoURL: string | null (optional, <= 2048 chars, http/https URL if string)
+//   - photoURL: string | null (optional, <= 2048 chars, https:// URL with no whitespace if string)
 //   - activeFamilyId: string | null (required, 1..128 chars if non-null; non-null changes require post-batch family membership)
 //   - updatedAt: timestamp (required, must equal request.time)
 //
@@ -39,9 +39,9 @@
 // Fields:
 //   - uid: string (required, matches {memberUid}, immutable)
 //   - displayName: string (required, 1..60 chars; editable only by self)
-//   - email: string (required, <= 120 chars, valid email or empty string, immutable)
-//   - photoURL: string | null (optional, <= 2048 chars, http/https URL if string; editable only by self)
-//   - role: string (required, 'admin' | 'member'; editable only by family admin)
+//   - email: string (required, <= 120 chars, valid email or empty string, must match verified auth token email on create, immutable)
+//   - photoURL: string | null (optional, <= 2048 chars, https:// URL with no whitespace if string; editable only by self)
+//   - role: string (required, 'admin' | 'member'; editable only by another family admin — admins cannot self-demote)
 //   - joinedWithCode: string | null (required, null on creator bootstrap or 8-char invite code on join, immutable)
 //   - deviceLabel: string (required, 1..50 chars; editable only by self)
 //   - lastSeenAt: timestamp (required, must equal request.time on create/self-heartbeat)
@@ -68,7 +68,7 @@
 //   - name: string (required, 1..40 chars)
 //   - emoji: string (required, 1..8 chars)
 //   - accentColor: string (required, 7-char hex color matching ^#[0-9a-fA-F]{6}$)
-//   - isBuiltIn: bool (required, immutable)
+//   - isBuiltIn: bool (required, immutable; built-in topics editable only by family admins)
 //   - archived: bool (required)
 //   - sortOrder: int (required, >= 0 && <= 10000)
 //   - createdByUid: string (required, 1..128 chars, must equal request.auth.uid on create, immutable)
@@ -80,8 +80,8 @@
 // Fields:
 //   - name: string (required, 1..80 chars)
 //   - criteriaId: string (required, 1..64 chars)
-//   - visibility: string (required, 'family' | 'private')
-//   - participantUids: list<string> (required; empty if visibility == 'family'; 1..20 UIDs of 1..128 chars if visibility == 'private')
+//   - visibility: string (required, 'family' | 'private'; only createdByUid may change visibility on update)
+//   - participantUids: list<string> (required; empty if visibility == 'family'; 1..20 UIDs of 1..128 chars including createdByUid if visibility == 'private')
 //   - stockState: string (required, 'in_stock' | 'low' | 'requested')
 //   - unitLabel: string | null (required key, <= 40 chars if string)
 //   - requestNote: string | null (required key, <= 140 chars if string)
@@ -100,14 +100,14 @@
 // Fields:
 //   - title: string (required, 1..80 chars)
 //   - criteriaId: string (required, 1..64 chars)
-//   - visibility: string (required, 'family' | 'private')
-//   - participantUids: list<string> (required; empty if visibility == 'family'; 1..20 UIDs of 1..128 chars if visibility == 'private')
+//   - visibility: string (required, 'family' | 'private'; only createdByUid may change visibility on update)
+//   - participantUids: list<string> (required; empty if visibility == 'family'; 1..20 UIDs of 1..128 chars including createdByUid if visibility == 'private')
 //   - schedule: map (required; keys: frequency, daysOfWeek, dueTimeLocal)
 //       - frequency: string (required, 'daily' | 'weekdays' | 'weekends' | 'weekly' | 'monthly' | 'on_demand')
-//       - daysOfWeek: list<int> | null (required key; list <= 7 items if non-null)
+//       - daysOfWeek: list<int> | null (required key; 0..7 ints in 0..6 if non-null)
 //       - dueTimeLocal: string | null (required key; 24h HH:MM matching ^([01]\d|2[0-3]):[0-5]\d$ if non-null)
-//   - items: list<map> (required, 1..25 items)
-//   - assigneeUids: list<string> (required, <= 20 items)
+//   - items: list<map> (required, 1..25 items; each map has exact keys id: string 1..40, title: string 1..80)
+//   - assigneeUids: list<string> (required, 0..20 UIDs of 1..128 chars)
 //   - holidayBehavior: map (required; keys: mode, backupUid)
 //       - mode: string (required, 'skip' | 'reassign')
 //       - backupUid: string | null (required key; 1..128 chars if non-null)
@@ -118,15 +118,15 @@
 //   - updatedAt: timestamp (required, must equal request.time on create and update)
 //
 // Subcollection: families/{familyId}/routineRuns
-// Document ID: {runId} (1..160 chars; deterministic {templateId}_{cycleKey})
+// Document ID: {runId} (1..160 chars; must equal {templateId}_{cycleKey} on create)
 // Fields:
-//   - templateId: string (required, 1..128 chars, immutable)
+//   - templateId: string (required, 1..128 chars, immutable; must reference existing parent template on create)
 //   - cycleKey: string (required, 1..32 chars, immutable)
-//   - visibility: string (required, 'family' | 'private')
-//   - participantUids: list<string> (required; empty if visibility == 'family'; 1..20 UIDs of 1..128 chars if visibility == 'private')
-//   - effectiveAssigneeUids: list<string> (required, <= 20 items)
-//   - completedItemIds: list<string> (required, <= 25 items)
-//   - itemChecks: map<string, map> (required, <= 25 entries)
+//   - visibility: string (required, 'family' | 'private'; must match parent template)
+//   - participantUids: list<string> (required; must match parent template)
+//   - effectiveAssigneeUids: list<string> (required, 0..20 UIDs of 1..128 chars)
+//   - completedItemIds: list<string> (required, 0..25 step IDs of 1..40 chars)
+//   - itemChecks: map<string, map> (required, <= 25 entries; keys 1..40 chars, values { byUid: UID 1..128, at: timestamp }; new/modified entries must have byUid == request.auth.uid)
 //   - skippedReason: string | null (required key; null or 'holiday')
 //   - updatedAt: timestamp (required, must equal request.time on create and update)
 //
@@ -140,9 +140,10 @@ service cloud.firestore {
     // Helper Functions
     // ===============================================================
 
-    // Check if the user is authenticated (Google Sign-In session)
+    // Check if the user is authenticated with a verified email token
     function isAuthenticated() {
-      return request.auth != null;
+      return request.auth != null &&
+             request.auth.token.get('email_verified', false) == true;
     }
 
     // Check if user owns the resource by path UID
@@ -184,10 +185,10 @@ service cloud.firestore {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
     }
 
-    // Validate URL format (must start with https:// or http:// and contain no whitespace)
+    // Validate URL format (must start with https:// and contain no whitespace)
     function isValidUrl(url) {
       return url is string &&
-             (url.matches("^https://.+") || url.matches("^http://.+"));
+             url.matches("^https://\\S+$");
     }
 
     // Validate email format
@@ -209,7 +210,7 @@ service cloud.firestore {
              dateStr.matches("^\\d{4}-\\d{2}-\\d{2}$");
     }
 
-    // Validate Firebase Auth UID string length
+    // Validate Firebase Auth UID string length (1..128 chars)
     function isValidUid(uid) {
       return uid is string &&
              uid.size() >= 1 &&
@@ -223,75 +224,247 @@ service cloud.firestore {
              color.matches("^#[0-9a-fA-F]{6}$");
     }
 
-    // Validate private item/routine participant UID list (1..20 valid UID strings)
+    // Validate a list of 0..20 valid Firebase Auth UID strings (1..128 chars) for stockItems
+    function isValidUidBlock(uids, len, i0, i1, i2, i3, i4) {
+      return uids[i0].matches("(?s)^.{1,128}$") &&
+             (len >= i4 + 1
+               ? (uids[i1].matches("(?s)^.{1,128}$") &&
+                  uids[i2].matches("(?s)^.{1,128}$") &&
+                  uids[i3].matches("(?s)^.{1,128}$") &&
+                  uids[i4].matches("(?s)^.{1,128}$"))
+               : ((len <= i1 || uids[i1].matches("(?s)^.{1,128}$")) &&
+                  (len <= i2 || uids[i2].matches("(?s)^.{1,128}$")) &&
+                  (len <= i3 || uids[i3].matches("(?s)^.{1,128}$"))));
+    }
+
+    // Validate private stockItem participant UID list (1..20 valid UID strings)
     function isValidPrivateParticipantList(uids) {
-      let len = uids is list ? uids.size() : 0;
-      return len >= 1 &&
-             len <= 20 &&
-             isValidUid(uids[0]) &&
-             (len < 2 || isValidUid(uids[1])) &&
-             (len < 3 || isValidUid(uids[2])) &&
-             (len < 4 || isValidUid(uids[3])) &&
-             (len < 5 || isValidUid(uids[4])) &&
-             (len < 6 || (
-               isValidUid(uids[5]) &&
-               (len < 7 || isValidUid(uids[6])) &&
-               (len < 8 || isValidUid(uids[7])) &&
-               (len < 9 || isValidUid(uids[8])) &&
-               (len < 10 || isValidUid(uids[9]))
-             )) &&
-             (len < 11 || (
-               isValidUid(uids[10]) &&
-               (len < 12 || isValidUid(uids[11])) &&
-               (len < 13 || isValidUid(uids[12])) &&
-               (len < 14 || isValidUid(uids[13])) &&
-               (len < 15 || isValidUid(uids[14]))
-             )) &&
-             (len < 16 || (
-               isValidUid(uids[15]) &&
-               (len < 17 || isValidUid(uids[16])) &&
-               (len < 18 || isValidUid(uids[17])) &&
-               (len < 19 || isValidUid(uids[18])) &&
-               (len < 20 || isValidUid(uids[19]))
-             ));
+      return uids is list &&
+             uids.size() >= 1 &&
+             uids.size() <= 20 &&
+             isValidUidBlock(uids, uids.size(), 0, 1, 2, 3, 4) &&
+             (uids.size() <= 5 || isValidUidBlock(uids, uids.size(), 5, 6, 7, 8, 9)) &&
+             (uids.size() <= 10 || isValidUidBlock(uids, uids.size(), 10, 11, 12, 13, 14)) &&
+             (uids.size() <= 15 || isValidUidBlock(uids, uids.size(), 15, 16, 17, 18, 19));
     }
 
-    // Validate visibility and participantUids pairing for shared vs private documents
-    function isValidVisibilityAndParticipants(visibility, participantUids) {
-      return (visibility == 'family' && participantUids is list && participantUids.size() == 0) ||
-             (visibility == 'private' && isValidPrivateParticipantList(participantUids));
+    // Compact O(1) validator for 0..20 UID lists on routines (avoids overflowing 1,000 CEL expressions on max-size docs)
+    function isValidUidList20(uids) {
+      return uids is list &&
+             (uids == [] || uids.join("\n").matches("^[^\\n]{1,128}(\\n[^\\n]{1,128}){0,19}$"));
     }
 
-    // Validate 24-hour local time string (HH:MM)
-    function isValidTime24h(timeStr) {
-      return timeStr is string &&
-             timeStr.size() == 5 &&
-             timeStr.matches("^([01]\\d|2[0-3]):[0-5]\\d$");
+    // Validate visibility and participantUids pairing (plus caller self-inclusion when private)
+    function isValidRoutineVisibilityAndParticipants(visibility, participantUids, checkCallerMember) {
+      return visibility == 'family'
+             ? participantUids == []
+             : (visibility == 'private' &&
+                participantUids is list &&
+                (!checkCallerMember || request.auth.uid in participantUids) &&
+                participantUids.join("\n").matches("^[^\\n]{1,128}(\\n[^\\n]{1,128}){0,19}$"));
     }
 
-    // Validate routine template schedule map
+    // Validate routine template schedule map (exact keys: frequency, daysOfWeek, dueTimeLocal)
     function isValidRoutineSchedule(schedule) {
       return schedule is map &&
-             hasExactKeys(schedule, ['frequency', 'daysOfWeek', 'dueTimeLocal'], 3) &&
+             schedule.keys().size() == 3 &&
              schedule.frequency in ['daily', 'weekdays', 'weekends', 'weekly', 'monthly', 'on_demand'] &&
-             (schedule.daysOfWeek == null || (schedule.daysOfWeek is list && schedule.daysOfWeek.size() <= 7)) &&
-             (schedule.dueTimeLocal == null || isValidTime24h(schedule.dueTimeLocal));
+             (schedule.daysOfWeek == null || (
+               schedule.daysOfWeek.size() <= 7 &&
+               schedule.daysOfWeek.removeAll([0, 1, 2, 3, 4, 5, 6]) == []
+             )) &&
+             (schedule.dueTimeLocal == null || schedule.dueTimeLocal.matches("^([01]\\d|2[0-3]):[0-5]\\d$"));
     }
 
-    // Validate routine holiday behavior map
-    function isValidRoutineHolidayBehavior(behavior) {
-      return behavior is map &&
-             hasExactKeys(behavior, ['mode', 'backupUid'], 2) &&
-             behavior.mode in ['skip', 'reassign'] &&
-             (behavior.backupUid == null || isValidUid(behavior.backupUid));
+    // Validate routine template step item map { id: string(1..40), title: string(1..80) }
+    function isStepFull5(items, i0, i1, i2, i3, i4) {
+      return (items[i0].keys().size() == 2 && items[i0].id.matches("(?s)^.{1,40}$") && items[i0].title.matches("(?s)^.{1,80}$")) &&
+             (items[i1].keys().size() == 2 && items[i1].id.matches("(?s)^.{1,40}$") && items[i1].title.matches("(?s)^.{1,80}$")) &&
+             (items[i2].keys().size() == 2 && items[i2].id.matches("(?s)^.{1,40}$") && items[i2].title.matches("(?s)^.{1,80}$")) &&
+             (items[i3].keys().size() == 2 && items[i3].id.matches("(?s)^.{1,40}$") && items[i3].title.matches("(?s)^.{1,80}$")) &&
+             (items[i4].keys().size() == 2 && items[i4].id.matches("(?s)^.{1,40}$") && items[i4].title.matches("(?s)^.{1,80}$"));
     }
 
-    // Verify email matches Firebase Auth token when an email claim is present
+    function isStepPart4(items, len, i0, i1, i2, i3) {
+      return (items[i0].keys().size() == 2 && items[i0].id.matches("(?s)^.{1,40}$") && items[i0].title.matches("(?s)^.{1,80}$")) &&
+             (len <= i1 || (items[i1].keys().size() == 2 && items[i1].id.matches("(?s)^.{1,40}$") && items[i1].title.matches("(?s)^.{1,80}$"))) &&
+             (len <= i2 || (items[i2].keys().size() == 2 && items[i2].id.matches("(?s)^.{1,40}$") && items[i2].title.matches("(?s)^.{1,80}$"))) &&
+             (len <= i3 || (items[i3].keys().size() == 2 && items[i3].id.matches("(?s)^.{1,40}$") && items[i3].title.matches("(?s)^.{1,80}$")));
+    }
+
+    function isStepFull25(items) {
+      return (items[0].keys().size() == 2 && items[0].id.matches("(?s)^.{1,40}$") && items[0].title.matches("(?s)^.{1,80}$")) &&
+             (items[1].keys().size() == 2 && items[1].id.matches("(?s)^.{1,40}$") && items[1].title.matches("(?s)^.{1,80}$")) &&
+             (items[2].keys().size() == 2 && items[2].id.matches("(?s)^.{1,40}$") && items[2].title.matches("(?s)^.{1,80}$")) &&
+             (items[3].keys().size() == 2 && items[3].id.matches("(?s)^.{1,40}$") && items[3].title.matches("(?s)^.{1,80}$")) &&
+             (items[4].keys().size() == 2 && items[4].id.matches("(?s)^.{1,40}$") && items[4].title.matches("(?s)^.{1,80}$")) &&
+             (items[5].keys().size() == 2 && items[5].id.matches("(?s)^.{1,40}$") && items[5].title.matches("(?s)^.{1,80}$")) &&
+             (items[6].keys().size() == 2 && items[6].id.matches("(?s)^.{1,40}$") && items[6].title.matches("(?s)^.{1,80}$")) &&
+             (items[7].keys().size() == 2 && items[7].id.matches("(?s)^.{1,40}$") && items[7].title.matches("(?s)^.{1,80}$")) &&
+             (items[8].keys().size() == 2 && items[8].id.matches("(?s)^.{1,40}$") && items[8].title.matches("(?s)^.{1,80}$")) &&
+             (items[9].keys().size() == 2 && items[9].id.matches("(?s)^.{1,40}$") && items[9].title.matches("(?s)^.{1,80}$")) &&
+             (items[10].keys().size() == 2 && items[10].id.matches("(?s)^.{1,40}$") && items[10].title.matches("(?s)^.{1,80}$")) &&
+             (items[11].keys().size() == 2 && items[11].id.matches("(?s)^.{1,40}$") && items[11].title.matches("(?s)^.{1,80}$")) &&
+             (items[12].keys().size() == 2 && items[12].id.matches("(?s)^.{1,40}$") && items[12].title.matches("(?s)^.{1,80}$")) &&
+             (items[13].keys().size() == 2 && items[13].id.matches("(?s)^.{1,40}$") && items[13].title.matches("(?s)^.{1,80}$")) &&
+             (items[14].keys().size() == 2 && items[14].id.matches("(?s)^.{1,40}$") && items[14].title.matches("(?s)^.{1,80}$")) &&
+             (items[15].keys().size() == 2 && items[15].id.matches("(?s)^.{1,40}$") && items[15].title.matches("(?s)^.{1,80}$")) &&
+             (items[16].keys().size() == 2 && items[16].id.matches("(?s)^.{1,40}$") && items[16].title.matches("(?s)^.{1,80}$")) &&
+             (items[17].keys().size() == 2 && items[17].id.matches("(?s)^.{1,40}$") && items[17].title.matches("(?s)^.{1,80}$")) &&
+             (items[18].keys().size() == 2 && items[18].id.matches("(?s)^.{1,40}$") && items[18].title.matches("(?s)^.{1,80}$")) &&
+             (items[19].keys().size() == 2 && items[19].id.matches("(?s)^.{1,40}$") && items[19].title.matches("(?s)^.{1,80}$")) &&
+             (items[20].keys().size() == 2 && items[20].id.matches("(?s)^.{1,40}$") && items[20].title.matches("(?s)^.{1,80}$")) &&
+             (items[21].keys().size() == 2 && items[21].id.matches("(?s)^.{1,40}$") && items[21].title.matches("(?s)^.{1,80}$")) &&
+             (items[22].keys().size() == 2 && items[22].id.matches("(?s)^.{1,40}$") && items[22].title.matches("(?s)^.{1,80}$")) &&
+             (items[23].keys().size() == 2 && items[23].id.matches("(?s)^.{1,40}$") && items[23].title.matches("(?s)^.{1,80}$")) &&
+             (items[24].keys().size() == 2 && items[24].id.matches("(?s)^.{1,40}$") && items[24].title.matches("(?s)^.{1,80}$"));
+    }
+
+    function isValidRoutineStepItemsSized(items, len) {
+      return len == 25
+             ? isStepFull25(items)
+             : (len >= 1 &&
+                len <= 24 &&
+                (len >= 5 ? isStepFull5(items, 0, 1, 2, 3, 4) : isStepPart4(items, len, 0, 1, 2, 3)) &&
+                (len <= 5 || (len >= 10 ? isStepFull5(items, 5, 6, 7, 8, 9) : isStepPart4(items, len, 5, 6, 7, 8))) &&
+                (len <= 10 || (len >= 15 ? isStepFull5(items, 10, 11, 12, 13, 14) : isStepPart4(items, len, 10, 11, 12, 13))) &&
+                (len <= 15 || (len >= 20 ? isStepFull5(items, 15, 16, 17, 18, 19) : isStepPart4(items, len, 15, 16, 17, 18))) &&
+                (len <= 20 || isStepPart4(items, len, 20, 21, 22, 23)));
+    }
+
+    // Compact O(1) validator for routineRun completedItemIds list (0..25 step IDs of 1..40 chars)
+    function isValidRoutineStepIdList(ids) {
+      return ids is list &&
+             (ids == [] || ids.join("\n").matches("^[^\\n]{1,40}(\\n[^\\n]{1,40}){0,24}$"));
+    }
+
+    // Validate routineRun itemChecks values { byUid, at } on create
+    function isCheckValFull5(vals, i0, i1, i2, i3, i4) {
+      return (vals[i0].keys().size() == 2 && vals[i0].byUid == request.auth.uid && vals[i0].at is timestamp) &&
+             (vals[i1].keys().size() == 2 && vals[i1].byUid == request.auth.uid && vals[i1].at is timestamp) &&
+             (vals[i2].keys().size() == 2 && vals[i2].byUid == request.auth.uid && vals[i2].at is timestamp) &&
+             (vals[i3].keys().size() == 2 && vals[i3].byUid == request.auth.uid && vals[i3].at is timestamp) &&
+             (vals[i4].keys().size() == 2 && vals[i4].byUid == request.auth.uid && vals[i4].at is timestamp);
+    }
+
+    function isCheckValPart4(vals, len, i0, i1, i2, i3) {
+      return (vals[i0].keys().size() == 2 && vals[i0].byUid == request.auth.uid && vals[i0].at is timestamp) &&
+             (len <= i1 || (vals[i1].keys().size() == 2 && vals[i1].byUid == request.auth.uid && vals[i1].at is timestamp)) &&
+             (len <= i2 || (vals[i2].keys().size() == 2 && vals[i2].byUid == request.auth.uid && vals[i2].at is timestamp)) &&
+             (len <= i3 || (vals[i3].keys().size() == 2 && vals[i3].byUid == request.auth.uid && vals[i3].at is timestamp));
+    }
+
+    function isValidCheckValsSized(vals, len) {
+      return (len >= 5 ? isCheckValFull5(vals, 0, 1, 2, 3, 4) : isCheckValPart4(vals, len, 0, 1, 2, 3)) &&
+             (len <= 5 || (len >= 10 ? isCheckValFull5(vals, 5, 6, 7, 8, 9) : isCheckValPart4(vals, len, 5, 6, 7, 8))) &&
+             (len <= 10 || (len >= 15 ? isCheckValFull5(vals, 10, 11, 12, 13, 14) : isCheckValPart4(vals, len, 10, 11, 12, 13))) &&
+             (len <= 15 || (len >= 20 ? isCheckValFull5(vals, 15, 16, 17, 18, 19) : isCheckValPart4(vals, len, 15, 16, 17, 18))) &&
+             (len <= 20 || isCheckValPart4(vals, len, 20, 21, 22, 23));
+    }
+
+    function isValidRoutineItemCheckAt(checks, k) {
+      return (k in resource.data.itemChecks && checks[k] == resource.data.itemChecks[k]) ||
+             (checks[k].keys().size() == 2 && checks[k].byUid == request.auth.uid && checks[k].at is timestamp);
+    }
+
+    function isCheckUpdFull5(checks, keys, i0, i1, i2, i3, i4) {
+      return isValidRoutineItemCheckAt(checks, keys[i0]) &&
+             isValidRoutineItemCheckAt(checks, keys[i1]) &&
+             isValidRoutineItemCheckAt(checks, keys[i2]) &&
+             isValidRoutineItemCheckAt(checks, keys[i3]) &&
+             isValidRoutineItemCheckAt(checks, keys[i4]);
+    }
+
+    function isCheckUpdPart4(checks, keys, len, i0, i1, i2, i3) {
+      return isValidRoutineItemCheckAt(checks, keys[i0]) &&
+             (len <= i1 || isValidRoutineItemCheckAt(checks, keys[i1])) &&
+             (len <= i2 || isValidRoutineItemCheckAt(checks, keys[i2])) &&
+             (len <= i3 || isValidRoutineItemCheckAt(checks, keys[i3]));
+    }
+
+    function isValidCheckUpdateSized(checks, keys, len, prevChecks) {
+      return (checks.diff(prevChecks).addedKeys().size() == 0 &&
+              checks.diff(prevChecks).changedKeys().size() == 0) || (
+               (len >= 5 ? isCheckUpdFull5(checks, keys, 0, 1, 2, 3, 4) : isCheckUpdPart4(checks, keys, len, 0, 1, 2, 3)) &&
+               (len <= 5 || (len >= 10 ? isCheckUpdFull5(checks, keys, 5, 6, 7, 8, 9) : isCheckUpdPart4(checks, keys, len, 5, 6, 7, 8))) &&
+               (len <= 10 || (len >= 15 ? isCheckUpdFull5(checks, keys, 10, 11, 12, 13, 14) : isCheckUpdPart4(checks, keys, len, 10, 11, 12, 13))) &&
+               (len <= 15 || (len >= 20 ? isCheckUpdFull5(checks, keys, 15, 16, 17, 18, 19) : isCheckUpdPart4(checks, keys, len, 15, 16, 17, 18))) &&
+               (len <= 20 || isCheckUpdPart4(checks, keys, len, 20, 21, 22, 23))
+             );
+    }
+
+    // Validate routineRun itemChecks map (<= 25 entries, keys 1..40, values { byUid, at }, anti-spoof byUid)
+    function isValidCheckVals25(vals) {
+      return isCheckValFull5(vals, 0, 1, 2, 3, 4) &&
+             isCheckValFull5(vals, 5, 6, 7, 8, 9) &&
+             isCheckValFull5(vals, 10, 11, 12, 13, 14) &&
+             isCheckValFull5(vals, 15, 16, 17, 18, 19) &&
+             isCheckValFull5(vals, 20, 21, 22, 23, 24);
+    }
+
+    function isValidCheckUpdate25(checks, keys, prevChecks) {
+      return (checks.diff(prevChecks).addedKeys().size() == 0 &&
+              checks.diff(prevChecks).changedKeys().size() == 0) || (
+               isCheckUpdFull5(checks, keys, 0, 1, 2, 3, 4) &&
+               isCheckUpdFull5(checks, keys, 5, 6, 7, 8, 9) &&
+               isCheckUpdFull5(checks, keys, 10, 11, 12, 13, 14) &&
+               isCheckUpdFull5(checks, keys, 15, 16, 17, 18, 19) &&
+               isCheckUpdFull5(checks, keys, 20, 21, 22, 23, 24)
+             );
+    }
+
+    function isValidRoutineItemChecksSized(checks, len, isCreate, prevChecks) {
+      return len == 25
+             ? (checks.keys().join("\n").matches("^[^\\n]{1,40}(\\n[^\\n]{1,40}){0,24}$") &&
+                (isCreate ? isValidCheckVals25(checks.values()) : isValidCheckUpdate25(checks, checks.keys(), prevChecks)))
+             : (len <= 24 &&
+                (len == 0 || (
+                  checks.keys().join("\n").matches("^[^\\n]{1,40}(\\n[^\\n]{1,40}){0,24}$") &&
+                  (isCreate
+                    ? isValidCheckValsSized(checks.values(), len)
+                    : isValidCheckUpdateSized(checks, checks.keys(), len, prevChecks))
+                )));
+    }
+
+    function isValidRoutineItemChecksMap(checks, isCreate, prevChecks) {
+      return checks is map && isValidRoutineItemChecksSized(checks, checks.size(), isCreate, prevChecks);
+    }
+
+    // Verify email strictly matches the verified Firebase Auth token email claim
     function hasValidAuthEmailIfPresent(email) {
-      return !('email' in request.auth.token) ||
-             !(request.auth.token.email is string) ||
-             request.auth.token.email.size() > 120 ||
+      return ('email' in request.auth.token) &&
+             request.auth.token.email is string &&
+             request.auth.token.email.size() <= 120 &&
              email == request.auth.token.email;
+    }
+
+    // Shared update & delete authorization helpers for stockItems and routineTemplates
+    function canUpdateFamilyOrPrivateDoc(nextData, prevData) {
+      return (
+               prevData.visibility == 'family' ||
+               request.auth.uid in prevData.participantUids
+             ) &&
+             (
+               nextData.visibility == prevData.visibility ||
+               prevData.createdByUid == request.auth.uid
+             ) &&
+             (
+               nextData.visibility == 'family' ||
+               (
+                 request.auth.uid in nextData.participantUids &&
+                 prevData.createdByUid in nextData.participantUids
+               )
+             );
+    }
+
+    function canDeleteFamilyOrPrivateDoc(prevData) {
+      return prevData.visibility == 'family' ||
+             (
+               prevData.visibility == 'private' &&
+               prevData.createdByUid == request.auth.uid &&
+               prevData.participantUids is list &&
+               request.auth.uid in prevData.participantUids
+             );
     }
 
     // Canonical document paths
@@ -305,6 +478,60 @@ service cloud.firestore {
 
     function invitePath(code) {
       return /databases/$(database)/documents/inviteCodes/$(code);
+    }
+
+    function routineTemplatePath(familyId, templateId) {
+      return /databases/$(database)/documents/families/$(familyId)/routineTemplates/$(templateId);
+    }
+
+    function routineRunMatchesTemplateData(tpl, data) {
+      return data.visibility == tpl.visibility &&
+             data.participantUids == tpl.participantUids &&
+             (data.visibility == 'family' || request.auth.uid in data.participantUids);
+    }
+
+    function routineRunMatchesParentOnCreate(familyId, data) {
+      return routineRunMatchesTemplateData(
+               get(routineTemplatePath(familyId, data.templateId)).data,
+               data
+             );
+    }
+
+    function routineRunMatchesParentOnUpdate(familyId, data, prevData) {
+      let tplPath = routineTemplatePath(familyId, data.templateId);
+      return (
+               exists(tplPath) &&
+               routineRunMatchesTemplateData(get(tplPath).data, data)
+             ) ||
+             (
+               !exists(tplPath) &&
+               data.visibility == prevData.visibility &&
+               data.participantUids == prevData.participantUids &&
+               (data.visibility == 'family' || request.auth.uid in data.participantUids)
+             );
+    }
+
+    function canDeleteRoutineRun(familyId, prevData) {
+      let tplPath = routineTemplatePath(familyId, prevData.templateId);
+      return prevData.visibility == 'family' ||
+             (
+               prevData.visibility == 'private' &&
+               (
+                 (
+                   !exists(tplPath) &&
+                   (
+                     (prevData.participantUids is list && request.auth.uid in prevData.participantUids) ||
+                     isFamilyAdmin(familyId)
+                   )
+                 ) ||
+                 (
+                   exists(tplPath) &&
+                   get(tplPath).data.createdByUid == request.auth.uid &&
+                   prevData.participantUids is list &&
+                   request.auth.uid in prevData.participantUids
+                 )
+               )
+             );
     }
 
     // Membership & Admin authorization checks (pre-batch state)
@@ -518,54 +745,41 @@ service cloud.firestore {
              data.updatedAt is timestamp;
     }
 
-    function isValidRoutineTemplate(data) {
-      return hasExactKeys(data, [
-               'title', 'criteriaId', 'visibility', 'participantUids', 'schedule',
-               'items', 'assigneeUids', 'holidayBehavior', 'isCriticalHealth',
-               'archived', 'createdByUid', 'createdAt', 'updatedAt'
-             ], 13) &&
-             data.title is string &&
-             data.title.size() >= 1 &&
-             data.title.size() <= 80 &&
-             data.criteriaId is string &&
-             data.criteriaId.size() >= 1 &&
-             data.criteriaId.size() <= 64 &&
-             isValidVisibilityAndParticipants(data.visibility, data.participantUids) &&
+    function isValidRoutineTemplate(data, isCreate) {
+      return data.keys().size() == 13 &&
+             data.title.matches("(?s)^.{1,80}$") &&
+             data.criteriaId.matches("(?s)^.{1,64}$") &&
+             isValidRoutineVisibilityAndParticipants(data.visibility, data.participantUids, isCreate) &&
              isValidRoutineSchedule(data.schedule) &&
-             data.items is list &&
-             data.items.size() >= 1 &&
-             data.items.size() <= 25 &&
-             data.assigneeUids is list &&
-             data.assigneeUids.size() <= 20 &&
-             isValidRoutineHolidayBehavior(data.holidayBehavior) &&
+             (
+               (!isCreate && data.items == resource.data.items) ||
+               (data.items is list && isValidRoutineStepItemsSized(data.items, data.items.size()))
+             ) &&
+             isValidUidList20(data.assigneeUids) &&
+             data.holidayBehavior is map &&
+             data.holidayBehavior.keys().size() == 2 &&
+             data.holidayBehavior.mode in ['skip', 'reassign'] &&
+             (data.holidayBehavior.backupUid == null || data.holidayBehavior.backupUid.matches("(?s)^.{1,128}$")) &&
              data.isCriticalHealth is bool &&
              data.archived is bool &&
-             isValidUid(data.createdByUid) &&
-             data.createdAt is timestamp &&
-             data.updatedAt is timestamp;
+             (isCreate
+               ? (data.createdByUid == request.auth.uid &&
+                  data.createdAt == request.time)
+               : (data.createdByUid == resource.data.createdByUid &&
+                  data.createdAt == resource.data.createdAt)) &&
+             data.updatedAt == request.time;
     }
 
-    function isValidRoutineRun(data) {
-      return hasExactKeys(data, [
-               'templateId', 'cycleKey', 'visibility', 'participantUids',
-               'effectiveAssigneeUids', 'completedItemIds', 'itemChecks',
-               'skippedReason', 'updatedAt'
-             ], 9) &&
-             data.templateId is string &&
-             data.templateId.size() >= 1 &&
-             data.templateId.size() <= 128 &&
-             data.cycleKey is string &&
-             data.cycleKey.size() >= 1 &&
-             data.cycleKey.size() <= 32 &&
-             isValidVisibilityAndParticipants(data.visibility, data.participantUids) &&
-             data.effectiveAssigneeUids is list &&
-             data.effectiveAssigneeUids.size() <= 20 &&
-             data.completedItemIds is list &&
-             data.completedItemIds.size() <= 25 &&
-             data.itemChecks is map &&
-             data.itemChecks.size() <= 25 &&
+    function isValidRoutineRun(data, isCreate, prevChecks) {
+      return data.keys().size() == 9 &&
+             data.templateId.matches("(?s)^.{1,128}$") &&
+             data.cycleKey.matches("(?s)^.{1,32}$") &&
+             (isCreate || isValidRoutineVisibilityAndParticipants(data.visibility, data.participantUids, false)) &&
+             isValidUidList20(data.effectiveAssigneeUids) &&
+             isValidRoutineStepIdList(data.completedItemIds) &&
+             isValidRoutineItemChecksMap(data.itemChecks, isCreate, prevChecks) &&
              (data.skippedReason == null || data.skippedReason == 'holiday') &&
-             data.updatedAt is timestamp;
+             data.updatedAt == request.time;
     }
 
     // ===============================================================
@@ -586,6 +800,7 @@ service cloud.firestore {
       allow create: if isOwner(uid) &&
                        isValidUserIndex(request.resource.data, uid) &&
                        uidUnchanged() &&
+                       hasValidAuthEmailIfPresent(request.resource.data.email) &&
                        (
                          request.resource.data.activeFamilyId == null ||
                          isMemberAfter(request.resource.data.activeFamilyId, uid)
@@ -595,6 +810,10 @@ service cloud.firestore {
                        isValidUserIndex(request.resource.data, uid) &&
                        uidNotModified() &&
                        areImmutableFieldsUnchanged(['uid']) &&
+                       (
+                         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['email']) ||
+                         hasValidAuthEmailIfPresent(request.resource.data.email)
+                       ) &&
                        (
                          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['activeFamilyId']) ||
                          request.resource.data.activeFamilyId == null ||
@@ -726,6 +945,7 @@ service cloud.firestore {
                            ) ||
                            (
                              isFamilyAdmin(familyId) &&
+                             memberUid != request.auth.uid &&
                              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'updatedAt'])
                            )
                          );
@@ -749,6 +969,7 @@ service cloud.firestore {
                          request.resource.data.updatedAt == request.time;
 
         allow update: if isFamilyMember(familyId) &&
+                         (resource.data.isBuiltIn == false || isFamilyAdmin(familyId)) &&
                          isValidCriteria(request.resource.data) &&
                          areImmutableFieldsUnchanged(['isBuiltIn', 'createdByUid', 'createdAt']) &&
                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'emoji', 'accentColor', 'archived', 'sortOrder', 'updatedAt']) &&
@@ -803,19 +1024,9 @@ service cloud.firestore {
                          );
 
         allow update: if isFamilyMember(familyId) &&
-                         (
-                           resource.data.visibility == 'family' ||
-                           (
-                             resource.data.participantUids is list &&
-                             request.auth.uid in resource.data.participantUids
-                           )
-                         ) &&
+                         canUpdateFamilyOrPrivateDoc(request.resource.data, resource.data) &&
                          isValidStockItem(request.resource.data) &&
                          areImmutableFieldsUnchanged(['createdByUid', 'createdAt']) &&
-                         (
-                           request.resource.data.visibility == 'family' ||
-                           request.auth.uid in request.resource.data.participantUids
-                         ) &&
                          request.resource.data.updatedAt == request.time &&
                          (
                            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['requestedByUid']) ||
@@ -840,13 +1051,7 @@ service cloud.firestore {
                          );
 
         allow delete: if isFamilyMember(familyId) &&
-                         (
-                           resource.data.visibility == 'family' ||
-                           (
-                             resource.data.participantUids is list &&
-                             request.auth.uid in resource.data.participantUids
-                           )
-                         );
+                         canDeleteFamilyOrPrivateDoc(resource.data);
       }
 
       // =============================================================
@@ -864,41 +1069,15 @@ service cloud.firestore {
                        );
 
         allow create: if isFamilyMember(familyId) &&
-                         templateId.size() >= 1 &&
-                         templateId.size() <= 128 &&
-                         isValidRoutineTemplate(request.resource.data) &&
-                         request.resource.data.createdByUid == request.auth.uid &&
-                         request.resource.data.createdAt == request.time &&
-                         request.resource.data.updatedAt == request.time &&
-                         (
-                           request.resource.data.visibility == 'family' ||
-                           request.auth.uid in request.resource.data.participantUids
-                         );
+                         templateId.matches("(?s)^.{1,128}$") &&
+                         isValidRoutineTemplate(request.resource.data, true);
 
         allow update: if isFamilyMember(familyId) &&
-                         (
-                           resource.data.visibility == 'family' ||
-                           (
-                             resource.data.participantUids is list &&
-                             request.auth.uid in resource.data.participantUids
-                           )
-                         ) &&
-                         isValidRoutineTemplate(request.resource.data) &&
-                         areImmutableFieldsUnchanged(['createdByUid', 'createdAt']) &&
-                         (
-                           request.resource.data.visibility == 'family' ||
-                           request.auth.uid in request.resource.data.participantUids
-                         ) &&
-                         request.resource.data.updatedAt == request.time;
+                         canUpdateFamilyOrPrivateDoc(request.resource.data, resource.data) &&
+                         isValidRoutineTemplate(request.resource.data, false);
 
         allow delete: if isFamilyMember(familyId) &&
-                         (
-                           resource.data.visibility == 'family' ||
-                           (
-                             resource.data.participantUids is list &&
-                             request.auth.uid in resource.data.participantUids
-                           )
-                         );
+                         canDeleteFamilyOrPrivateDoc(resource.data);
       }
 
       // =============================================================
@@ -906,19 +1085,7 @@ service cloud.firestore {
       // =============================================================
 
       match /routineRuns/{runId} {
-        // Allow get when resource == null so toggleRoutineRunItem's tx.get(runRef)
-        // can check non-existence before creating the cycle's first run document.
-        allow get: if isFamilyMember(familyId) &&
-                      (
-                        resource == null ||
-                        resource.data.visibility == 'family' ||
-                        (
-                          resource.data.visibility == 'private' &&
-                          request.auth.uid in resource.data.participantUids
-                        )
-                      );
-
-        allow list: if isFamilyMember(familyId) &&
+        allow read: if isFamilyMember(familyId) &&
                        (
                          resource.data.visibility == 'family' ||
                          (
@@ -928,14 +1095,10 @@ service cloud.firestore {
                        );
 
         allow create: if isFamilyMember(familyId) &&
-                         runId.size() >= 1 &&
-                         runId.size() <= 160 &&
-                         isValidRoutineRun(request.resource.data) &&
-                         request.resource.data.updatedAt == request.time &&
-                         (
-                           request.resource.data.visibility == 'family' ||
-                           request.auth.uid in request.resource.data.participantUids
-                         );
+                         runId.matches("(?s)^.{1,160}$") &&
+                         isValidRoutineRun(request.resource.data, true, {}) &&
+                         runId == request.resource.data.templateId + '_' + request.resource.data.cycleKey &&
+                         routineRunMatchesParentOnCreate(familyId, request.resource.data);
 
         allow update: if isFamilyMember(familyId) &&
                          (
@@ -945,22 +1108,13 @@ service cloud.firestore {
                              request.auth.uid in resource.data.participantUids
                            )
                          ) &&
-                         isValidRoutineRun(request.resource.data) &&
-                         areImmutableFieldsUnchanged(['templateId', 'cycleKey']) &&
-                         (
-                           request.resource.data.visibility == 'family' ||
-                           request.auth.uid in request.resource.data.participantUids
-                         ) &&
-                         request.resource.data.updatedAt == request.time;
+                         isValidRoutineRun(request.resource.data, false, resource.data.itemChecks) &&
+                         request.resource.data.templateId == resource.data.templateId &&
+                         request.resource.data.cycleKey == resource.data.cycleKey &&
+                         routineRunMatchesParentOnUpdate(familyId, request.resource.data, resource.data);
 
         allow delete: if isFamilyMember(familyId) &&
-                         (
-                           resource.data.visibility == 'family' ||
-                           (
-                             resource.data.participantUids is list &&
-                             request.auth.uid in resource.data.participantUids
-                           )
-                         );
+                         canDeleteRoutineRun(familyId, resource.data);
       }
     }
   }

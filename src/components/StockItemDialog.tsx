@@ -87,6 +87,16 @@ export function StockItemDialog({
     setConfirmDelete(false);
 
     if (item) {
+      const validMemberUids = new Set(members.map((m) => m.uid));
+      const sanitizedParticipants = item.participantUids.filter(
+        (id) => id === selfUid || id === item.createdByUid || validMemberUids.has(id),
+      );
+      if (!sanitizedParticipants.includes(item.createdByUid)) {
+        sanitizedParticipants.unshift(item.createdByUid);
+      }
+      if (!sanitizedParticipants.includes(selfUid)) {
+        sanitizedParticipants.push(selfUid);
+      }
       setName(item.name);
       setCriteriaId(item.criteriaId || 'rations');
       setStockState(item.stockState);
@@ -95,7 +105,7 @@ export function StockItemDialog({
       setRequestNote(item.requestNote ?? '');
       setIsTrackedStaple(item.isTrackedStaple);
       setVisibility(item.visibility);
-      setParticipantUids(item.participantUids.length > 0 ? item.participantUids : [selfUid]);
+      setParticipantUids(sanitizedParticipants);
     } else {
       const initialTopic =
         defaultCriteriaId !== 'all' && activeTopics.some((c) => c.id === defaultCriteriaId)
@@ -111,10 +121,16 @@ export function StockItemDialog({
       setVisibility('family');
       setParticipantUids([selfUid]);
     }
-  }, [activeTopics, defaultCriteriaId, defaultStockState, initKey, item, selfUid]);
+  }, [activeTopics, defaultCriteriaId, defaultStockState, initKey, item, members, selfUid]);
+
+  const creatorUid = item?.createdByUid ?? selfUid;
+  const isCreator = !item || item.createdByUid === selfUid;
+  const canDelete = Boolean(
+    item && onDelete && (item.visibility === 'family' || item.createdByUid === selfUid),
+  );
 
   const toggleParticipant = (uid: string) => {
-    if (uid === selfUid) return;
+    if (uid === selfUid || uid === creatorUid) return;
     setParticipantUids((prev) =>
       prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid],
     );
@@ -327,13 +343,14 @@ export function StockItemDialog({
         </div>
 
         <fieldset className="preset-fieldset">
-          <legend>Visibility</legend>
+          <legend>Visibility{!isCreator ? ' (creator only)' : ''}</legend>
           <div className="preset-grid">
             <label className="preset-option">
               <input
                 type="radio"
                 name="visibility"
                 value="family"
+                disabled={!isCreator}
                 checked={visibility === 'family'}
                 onChange={() => setVisibility('family')}
               />
@@ -344,6 +361,7 @@ export function StockItemDialog({
                 type="radio"
                 name="visibility"
                 value="private"
+                disabled={!isCreator}
                 checked={visibility === 'private'}
                 onChange={() => setVisibility('private')}
               />
@@ -358,18 +376,24 @@ export function StockItemDialog({
             <div className="participant-check-list">
               {members.map((member) => {
                 const isSelf = member.uid === selfUid;
-                const checked = isSelf || participantUids.includes(member.uid);
+                const isDocCreator = member.uid === creatorUid;
+                const locked = isSelf || isDocCreator;
+                const checked = locked || participantUids.includes(member.uid);
                 return (
                   <label key={member.uid} className="participant-check-item">
                     <input
                       type="checkbox"
                       checked={checked}
-                      disabled={isSelf}
+                      disabled={locked}
                       onChange={() => toggleParticipant(member.uid)}
                     />
                     <span>
                       {member.displayName}
-                      {isSelf ? ' (Always included)' : ''}
+                      {isDocCreator && !isSelf
+                        ? ' (Creator · Always included)'
+                        : isSelf
+                          ? ' (Always included)'
+                          : ''}
                     </span>
                   </label>
                 );
@@ -379,7 +403,7 @@ export function StockItemDialog({
         )}
 
         <div className="modal-actions modal-actions-split">
-          {item && onDelete ? (
+          {canDelete && item && onDelete ? (
             <button
               type="button"
               className={confirmDelete ? 'btn btn-danger btn-sm' : 'btn btn-danger-outline btn-sm'}

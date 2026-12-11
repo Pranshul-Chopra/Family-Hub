@@ -19,6 +19,15 @@
       "collectionGroup": "stockItems",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "visibility", "order": "ASCENDING" },
+        { "fieldPath": "stockState", "order": "ASCENDING" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "stockItems",
+      "queryScope": "COLLECTION",
+      "fields": [
         { "fieldPath": "participantUids", "arrayConfig": "CONTAINS" },
         { "fieldPath": "visibility", "order": "ASCENDING" }
       ]
@@ -36,6 +45,14 @@
       "fields": [
         { "fieldPath": "participantUids", "arrayConfig": "CONTAINS" },
         { "fieldPath": "visibility", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "routineRuns",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "visibility", "order": "ASCENDING" },
+        { "fieldPath": "cycleKey", "order": "ASCENDING" }
       ]
     },
     {

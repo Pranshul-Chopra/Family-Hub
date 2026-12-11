@@ -17,6 +17,7 @@ interface FamilyGroupViewProps {
   family: FamilyDoc & { id: string };
   members: FamilyMemberDoc[];
   onSignOut: () => void;
+  onStartingLeave?: () => void;
   onLeftFamily: () => void;
   onNotify: (text: string, tone: 'success' | 'error' | 'info') => void;
   onModalStateChange: (open: boolean) => void;
@@ -28,6 +29,7 @@ export function FamilyGroupView({
   family,
   members,
   onSignOut,
+  onStartingLeave,
   onLeftFamily,
   onNotify,
   onModalStateChange,
@@ -145,8 +147,16 @@ export function FamilyGroupView({
     setBusyAction(true);
     try {
       await actions.removeFamilyMember(family.id, target.uid);
+      if (family.activeInviteCode) {
+        await actions.resetInviteLink(family.id, family.name, family.activeInviteCode);
+      }
       setConfirmRemoveMember(null);
-      onNotify(`${target.displayName} was removed from the family group.`, 'info');
+      onNotify(
+        family.activeInviteCode
+          ? `${target.displayName} was removed and the invite link was reset.`
+          : `${target.displayName} was removed from the family group.`,
+        'info',
+      );
     } catch (error) {
       onNotify(friendlyFirebaseError(error), 'error');
     } finally {
@@ -157,6 +167,7 @@ export function FamilyGroupView({
   const handleLeaveConfirmed = async () => {
     if (isSoleAdminWithOthers) return;
     setBusyAction(true);
+    onStartingLeave?.();
     try {
       await actions.leaveFamilyGroup(family.id, family.activeInviteCode, isLastMember);
       setConfirmLeave(false);
@@ -430,8 +441,8 @@ export function FamilyGroupView({
         onConfirm={() => void handleRemoveConfirmed()}
       >
         <p>
-          They will immediately lose access to <strong>{family.name}</strong>. Remember to also tap{' '}
-          <strong>Reset Link</strong> if you don’t want old invite links reused.
+          They will immediately lose access to <strong>{family.name}</strong>, and the group invite
+          link will automatically rotate so old links cannot rejoin.
         </p>
       </ConfirmDialog>
 

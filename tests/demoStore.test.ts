@@ -17,6 +17,8 @@ import {
   demoResetRoutineRunCycle,
   demoSetStockItemState,
   demoToggleRoutineRunItem,
+  demoUpdateRoutineTemplate,
+  demoUpdateStockItemDetails,
   getDemoFamilySnapshot,
   resetDemoState,
 } from '../src/lib/demoStore.ts';
@@ -165,4 +167,126 @@ test('demo routine templates and deterministic runs isolate private routines and
     (r) => r.id === `${tplId}_on_demand`,
   );
   assert.deepEqual(runSnap?.completedItemIds, []);
+});
+
+test('demo update preserves creator, clears requestedByUid on low, and prunes removed routine steps', () => {
+  resetDemoState('seeded');
+  const famId = 'demo_fam_chopra';
+
+  // Non-creator editing a requested item preserves original requester & creator
+  const privId = demoCreateStockItem(famId, 'demo_dad', {
+    name: 'Shared Meds',
+    criteriaId: 'health',
+    visibility: 'private',
+    participantUids: ['demo_dad', 'demo_mom'],
+    stockState: 'requested',
+    unitLabel: '1 box',
+    requestNote: null,
+    urgency: 'normal',
+    isTrackedStaple: true,
+  });
+  const initial = getDemoFamilySnapshot(famId, 'demo_dad').stockItems.find((i) => i.id === privId)!;
+  assert.equal(initial.requestedByUid, 'demo_dad');
+
+  demoUpdateStockItemDetails(
+    famId,
+    'demo_mom',
+    privId,
+    {
+      name: 'Shared Meds 2x',
+      criteriaId: 'health',
+      visibility: 'private',
+      participantUids: ['demo_mom'],
+      stockState: 'requested',
+      unitLabel: '2 boxes',
+      requestNote: null,
+      urgency: 'normal',
+      isTrackedStaple: true,
+    },
+    initial,
+  );
+  const edited = getDemoFamilySnapshot(famId, 'demo_dad').stockItems.find((i) => i.id === privId)!;
+  assert.equal(edited.requestedByUid, 'demo_dad');
+  assert.ok(edited.participantUids.includes('demo_dad'));
+  assert.ok(edited.participantUids.includes('demo_mom'));
+
+  // Moving requested -> low clears requestedByUid
+  demoUpdateStockItemDetails(
+    famId,
+    'demo_mom',
+    privId,
+    {
+      name: 'Shared Meds 2x',
+      criteriaId: 'health',
+      visibility: 'private',
+      participantUids: ['demo_dad', 'demo_mom'],
+      stockState: 'low',
+      unitLabel: '2 boxes',
+      requestNote: null,
+      urgency: 'normal',
+      isTrackedStaple: true,
+    },
+    edited,
+  );
+  const movedLow = getDemoFamilySnapshot(famId, 'demo_mom').stockItems.find((i) => i.id === privId)!;
+  assert.equal(movedLow.requestedByUid, null);
+
+  // Removing a checked step from routine template prunes stale IDs on next toggle
+  const tplId = demoCreateRoutineTemplate(famId, 'demo_dad', {
+    title: 'Steps Test',
+    criteriaId: 'general',
+    visibility: 'family',
+    participantUids: [],
+    schedule: { frequency: 'on_demand', daysOfWeek: null, dueTimeLocal: null },
+    items: [
+      { id: 'old_step', title: 'Old' },
+      { id: 'keep_step', title: 'Keep' },
+    ],
+    assigneeUids: ['demo_dad'],
+    holidayBehavior: { mode: 'skip', backupUid: null },
+    isCriticalHealth: false,
+  });
+  let tpl = getDemoFamilySnapshot(famId, 'demo_dad').routineTemplates.find((t) => t.id === tplId)!;
+  demoToggleRoutineRunItem(famId, 'demo_dad', {
+    template: tpl,
+    cycleKey: 'on_demand',
+    effectiveAssigneeUids: ['demo_dad'],
+    skippedReason: null,
+    itemId: 'old_step',
+    completed: true,
+  });
+
+  demoUpdateRoutineTemplate(
+    famId,
+    'demo_dad',
+    tplId,
+    {
+      title: 'Steps Test',
+      criteriaId: 'general',
+      visibility: 'family',
+      participantUids: [],
+      schedule: { frequency: 'on_demand', daysOfWeek: null, dueTimeLocal: null },
+      items: [
+        { id: 'keep_step', title: 'Keep' },
+        { id: 'new_step', title: 'New' },
+      ],
+      assigneeUids: ['demo_dad'],
+      holidayBehavior: { mode: 'skip', backupUid: null },
+      isCriticalHealth: false,
+    },
+    tpl,
+  );
+  tpl = getDemoFamilySnapshot(famId, 'demo_dad').routineTemplates.find((t) => t.id === tplId)!;
+  demoToggleRoutineRunItem(famId, 'demo_dad', {
+    template: tpl,
+    cycleKey: 'on_demand',
+    effectiveAssigneeUids: ['demo_dad'],
+    skippedReason: null,
+    itemId: 'new_step',
+    completed: true,
+  });
+  const prunedRun = getDemoFamilySnapshot(famId, 'demo_dad').routineRuns.find(
+    (r) => r.id === `${tplId}_on_demand`,
+  );
+  assert.deepEqual(prunedRun?.completedItemIds, ['new_step']);
 });

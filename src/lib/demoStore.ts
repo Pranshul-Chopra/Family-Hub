@@ -1376,6 +1376,7 @@ export function demoUpdateStockItemDetails(
   uid: string,
   itemId: string,
   input: StockItemInput,
+  existingItem?: StockItemDoc,
 ): void {
   const name = input.name.trim().slice(0, 80);
   if (!name) throw new Error('Item name cannot be empty.');
@@ -1386,11 +1387,15 @@ export function demoUpdateStockItemDetails(
 
   const nowMs = Date.now();
   const isStocked = input.stockState === 'in_stock';
+  const ownerUid = existingItem?.createdByUid || item.createdByUid || uid;
 
   item.name = name;
   item.criteriaId = input.criteriaId.trim().slice(0, 64) || 'general';
   item.visibility = input.visibility;
-  item.participantUids = normalizeParticipantUids(input.visibility, uid, input.participantUids);
+  item.participantUids = normalizeParticipantUids(input.visibility, ownerUid, [
+    uid,
+    ...input.participantUids,
+  ]);
   item.stockState = input.stockState;
   item.unitLabel = input.unitLabel?.trim().slice(0, 40) || null;
   item.requestNote = isStocked ? null : input.requestNote?.trim().slice(0, 140) || null;
@@ -1399,8 +1404,12 @@ export function demoUpdateStockItemDetails(
   item.updatedMs = nowMs;
 
   if (input.stockState === 'requested') {
-    item.requestedByUid = uid;
-  } else if (isStocked) {
+    if (item.requestedByUid === null || existingItem?.stockState !== 'requested') {
+      item.requestedByUid = uid;
+    }
+  } else if (input.stockState === 'low') {
+    item.requestedByUid = null;
+  } else {
     item.requestedByUid = null;
     item.claimedByUid = null;
     item.lastRestockedByUid = uid;
@@ -1518,6 +1527,7 @@ export function demoUpdateRoutineTemplate(
   uid: string,
   templateId: string,
   updates: RoutineTemplateInput & { archived?: boolean },
+  existingTemplate?: RoutineTemplateDoc,
 ): void {
   const title = updates.title.trim().slice(0, 80);
   if (!title) throw new Error('Routine title cannot be empty.');
@@ -1531,15 +1541,15 @@ export function demoUpdateRoutineTemplate(
 
   const useReassign =
     updates.holidayBehavior.mode === 'reassign' && Boolean(updates.holidayBehavior.backupUid);
+  const ownerUid = existingTemplate?.createdByUid || target.createdByUid || uid;
 
   target.title = title;
   target.criteriaId = updates.criteriaId.trim().slice(0, 64) || 'general';
   target.visibility = updates.visibility;
-  target.participantUids = normalizeParticipantUids(
-    updates.visibility,
+  target.participantUids = normalizeParticipantUids(updates.visibility, ownerUid, [
     uid,
-    updates.participantUids,
-  );
+    ...updates.participantUids,
+  ]);
   target.schedule = {
     frequency: updates.schedule.frequency,
     daysOfWeek: updates.schedule.daysOfWeek ? [...updates.schedule.daysOfWeek] : null,
@@ -1554,6 +1564,14 @@ export function demoUpdateRoutineTemplate(
   target.isCriticalHealth = Boolean(updates.isCriticalHealth);
   target.archived = Boolean(updates.archived);
   target.updatedMs = Date.now();
+
+  const todayKey = getCycleKeyForSchedule(target.schedule.frequency, getTodayCalendarDate());
+  const runId = getRoutineRunDocId(templateId, todayKey);
+  if (fam.routineRuns?.[runId]) {
+    fam.routineRuns[runId].visibility = target.visibility;
+    fam.routineRuns[runId].participantUids = [...target.participantUids];
+  }
+
   writeDemoState(state);
 }
 
@@ -1585,6 +1603,7 @@ export function demoToggleRoutineRunItem(
   params: {
     template: RoutineTemplateDoc;
     cycleKey: string;
+    existingRun?: RoutineRunDoc | null;
     effectiveAssigneeUids: string[];
     skippedReason: 'holiday' | null;
     itemId: string;
@@ -1599,8 +1618,12 @@ export function demoToggleRoutineRunItem(
   const nowMs = Date.now();
 
   const existing = runs[runId];
-  const completedSet = new Set(existing?.completedItemIds ?? []);
-  const nextChecks = { ...(existing?.itemChecks ?? {}) };
+  const validStepIds = new Set(params.template.items.map((i) => i.id));
+  const completedSet = new Set((existing?.completedItemIds ?? []).filter((id) => validStepIds.has(id)));
+  const nextChecks: Record<string, { byUid: string; atMs: number }> = {};
+  for (const [k, v] of Object.entries(existing?.itemChecks ?? {})) {
+    if (validStepIds.has(k)) nextChecks[k] = v;
+  }
 
   if (params.completed) {
     completedSet.add(params.itemId);
@@ -1615,11 +1638,8 @@ export function demoToggleRoutineRunItem(
     templateId: params.template.id,
     cycleKey: params.cycleKey,
     visibility: params.template.visibility,
-    participantUids: normalizeParticipantUids(
-      params.template.visibility,
-      uid,
-      params.template.participantUids,
-    ),
+    participantUids:
+      params.template.visibility === 'family' ? [] : [...params.template.participantUids],
     effectiveAssigneeUids: params.effectiveAssigneeUids.slice(0, 20),
     completedItemIds: Array.from(completedSet),
     itemChecks: nextChecks,
@@ -1632,7 +1652,7 @@ export function demoToggleRoutineRunItem(
 
 export function demoResetRoutineRunCycle(
   familyId: string,
-  uid: string,
+  _uid: string,
   params: {
     template: RoutineTemplateDoc;
     cycleKey: string;
@@ -1649,11 +1669,8 @@ export function demoResetRoutineRunCycle(
     templateId: params.template.id,
     cycleKey: params.cycleKey,
     visibility: params.template.visibility,
-    participantUids: normalizeParticipantUids(
-      params.template.visibility,
-      uid,
-      params.template.participantUids,
-    ),
+    participantUids:
+      params.template.visibility === 'family' ? [] : [...params.template.participantUids],
     effectiveAssigneeUids: params.effectiveAssigneeUids.slice(0, 20),
     completedItemIds: [],
     itemChecks: {},

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getRedirectResult,
   onAuthStateChanged,
@@ -22,16 +22,6 @@ import {
   touchDevicePresence,
 } from './lib/familyService';
 import {
-  DEMO_PERSONAS,
-  demoClearActiveFamily,
-  demoTouchPresence,
-  getDemoFamilySnapshot,
-  getDemoUserIndex,
-  resetDemoState,
-  subscribeDemoChanges,
-} from './lib/demoStore';
-import {
-  createDemoFamilyActions,
   createFirebaseFamilyActions,
   type ActiveUserProfile,
   type FamilyActions,
@@ -43,6 +33,7 @@ import {
 } from './lib/validation';
 import type { VersionManifest } from './lib/versioning';
 import { useAutoUpdate } from './hooks/useAutoUpdate';
+import { useLiveClock } from './hooks/useLiveClock';
 import type {
   CriteriaDoc,
   FamilyDoc,
@@ -53,16 +44,33 @@ import type {
   UserIndexDoc,
 } from './types/family';
 import { AppNav, type AppTab } from './components/AppNav';
-import { ComingSoonTabView } from './components/ComingSoonTabView';
-import { DemoBar } from './components/DemoBar';
-import { FamilyGroupView } from './components/FamilyGroupView';
-import { HomeDashboardView } from './components/HomeDashboardView';
-import { HubWorkspaceView, type HubSection } from './components/HubWorkspaceView';
-import { OnboardingView } from './components/OnboardingView';
+import type { HubSection } from './components/HubWorkspaceView';
 import { SignInView } from './components/SignInView';
 import { ToastRegion, type ToastMessage } from './components/ToastRegion';
 import { UpdateBar } from './components/UpdateBar';
 import { VersionFooter } from './components/VersionFooter';
+
+type DemoBackendModule = typeof import('./lib/demoBackend');
+
+const DemoBar = lazy(() =>
+  import('./components/DemoBar').then((m) => ({ default: m.DemoBar })),
+);
+
+const ComingSoonTabView = lazy(() =>
+  import('./components/ComingSoonTabView').then((m) => ({ default: m.ComingSoonTabView })),
+);
+const FamilyGroupView = lazy(() =>
+  import('./components/FamilyGroupView').then((m) => ({ default: m.FamilyGroupView })),
+);
+const HomeDashboardView = lazy(() =>
+  import('./components/HomeDashboardView').then((m) => ({ default: m.HomeDashboardView })),
+);
+const HubWorkspaceView = lazy(() =>
+  import('./components/HubWorkspaceView').then((m) => ({ default: m.HubWorkspaceView })),
+);
+const OnboardingView = lazy(() =>
+  import('./components/OnboardingView').then((m) => ({ default: m.OnboardingView })),
+);
 
 const PENDING_INVITE_STORAGE_KEY = 'familyHub_pendingInvite';
 const DEMO_UID_STORAGE_KEY = 'familyHub_demoActiveUid';
@@ -73,7 +81,7 @@ function getInitialDemoUid(): string | null {
   const demoParam = params.get('demo');
   if (demoParam === '1' || demoParam === 'true') {
     const stored = sessionStorage.getItem(DEMO_UID_STORAGE_KEY);
-    return stored || DEMO_PERSONAS[0].uid;
+    return stored || 'demo_dad';
   }
   return sessionStorage.getItem(DEMO_UID_STORAGE_KEY);
 }
@@ -112,9 +120,12 @@ export function App() {
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
+  const [demoBackend, setDemoBackend] = useState<DemoBackendModule | null>(null);
   const nextToastIdRef = useRef(1);
   const lastPresenceAtRef = useRef(0);
   const seededCriteriaFamilyRef = useRef<string | null>(null);
+  const intentionalLeaveRef = useRef(false);
+  const { todayIso } = useLiveClock();
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
@@ -138,20 +149,36 @@ export function App() {
     pendingUpdate,
     checkForUpdates,
     applyPendingUpdate,
-  } = useAutoUpdate({ onNotify: notify });
+  } = useAutoUpdate({ onNotify: notify, pauseAutoReload: authBusy });
 
   const isDemoMode = Boolean(demoUid);
+  useEffect(() => {
+    if (!isDemoMode || demoBackend) return;
+    let cancelled = false;
+    void import('./lib/demoBackend').then((mod) => {
+      if (!cancelled) {
+        setDemoBackend(mod);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [demoBackend, isDemoMode]);
+
   const activeDemoPersona = useMemo(
-    () => (demoUid ? DEMO_PERSONAS.find((p) => p.uid === demoUid) ?? DEMO_PERSONAS[0] : null),
-    [demoUid],
+    () =>
+      demoUid && demoBackend
+        ? demoBackend.DEMO_PERSONAS.find((p) => p.uid === demoUid) ?? demoBackend.DEMO_PERSONAS[0]
+        : null,
+    [demoBackend, demoUid],
   );
 
   useEffect(() => {
-    if (!isDemoMode) return;
-    return subscribeDemoChanges(() => {
+    if (!isDemoMode || !demoBackend) return;
+    return demoBackend.subscribeDemoChanges(() => {
       setDemoTick((n) => n + 1);
     });
-  }, [isDemoMode]);
+  }, [demoBackend, isDemoMode]);
 
   useEffect(() => {
     if (!auth) return;
@@ -230,6 +257,8 @@ export function App() {
 
     const handleRemovedOrDenied = async (reason: string) => {
       if (cancelled) return;
+      const wasVoluntaryLeave = intentionalLeaveRef.current;
+      intentionalLeaveRef.current = false;
       setFamily(null);
       setMembers([]);
       setCriteria([]);
@@ -242,7 +271,9 @@ export function App() {
       } catch {
         // Ignore if already cleared.
       }
-      notify(reason, 'info');
+      if (!wasVoluntaryLeave) {
+        notify(reason, 'info');
+      }
     };
 
     const unsubFamily = subscribeFamily(
@@ -335,6 +366,7 @@ export function App() {
         if (isPermissionDeniedError(err)) return;
         notify(friendlyFirebaseError(err), 'error');
       },
+      todayIso,
     );
 
     return () => {
@@ -346,7 +378,7 @@ export function App() {
       unsubRoutineTemplates();
       unsubRoutineRuns();
     };
-  }, [activeFamilyId, isDemoMode, notify, user]);
+  }, [activeFamilyId, isDemoMode, notify, todayIso, user]);
 
   useEffect(() => {
     if (isDemoMode || !user || !activeFamilyId || !members.some((m) => m.uid === user.uid)) {
@@ -373,9 +405,9 @@ export function App() {
   }, [activeFamilyId, isDemoMode, members, user]);
 
   const demoSnapshot = useMemo(() => {
-    if (!activeDemoPersona) return null;
+    if (!activeDemoPersona || !demoBackend) return null;
     void demoTick;
-    const uIndex = getDemoUserIndex(activeDemoPersona.uid);
+    const uIndex = demoBackend.getDemoUserIndex(activeDemoPersona.uid);
     if (!uIndex.activeFamilyId) {
       return {
         userIndex: uIndex,
@@ -388,18 +420,18 @@ export function App() {
         denied: false,
       };
     }
-    const snap = getDemoFamilySnapshot(uIndex.activeFamilyId, activeDemoPersona.uid);
+    const snap = demoBackend.getDemoFamilySnapshot(uIndex.activeFamilyId, activeDemoPersona.uid);
     return { userIndex: uIndex, ...snap };
-  }, [activeDemoPersona, demoTick]);
+  }, [activeDemoPersona, demoBackend, demoTick]);
 
   useEffect(() => {
-    if (!activeDemoPersona || !demoSnapshot) return;
+    if (!activeDemoPersona || !demoSnapshot || !demoBackend) return;
     if (demoSnapshot.denied || (demoSnapshot.userIndex.activeFamilyId && !demoSnapshot.family)) {
-      demoClearActiveFamily(activeDemoPersona.uid);
+      demoBackend.demoClearActiveFamily(activeDemoPersona.uid);
       setDemoTick((n) => n + 1);
       notify(`${activeDemoPersona.displayName} was removed from the family group.`, 'info');
     }
-  }, [activeDemoPersona, demoSnapshot, notify]);
+  }, [activeDemoPersona, demoBackend, demoSnapshot, notify]);
 
   const clearPendingInvite = useCallback(() => {
     sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
@@ -408,11 +440,14 @@ export function App() {
   }, []);
 
   const handleLaunchDemo = useCallback(
-    (mode: 'seeded' | 'empty') => {
-      resetDemoState(mode);
-      const startUid = DEMO_PERSONAS[0].uid;
+    async (mode: 'seeded' | 'empty') => {
+      const mod = demoBackend ?? (await import('./lib/demoBackend'));
+      setDemoBackend(mod);
+      mod.resetDemoState(mode);
+      const startUid = mod.DEMO_PERSONAS[0].uid;
       sessionStorage.setItem(DEMO_UID_STORAGE_KEY, startUid);
       setDemoUid(startUid);
+      setDemoTick((n) => n + 1);
       setActiveTab('home');
       setHubSection('stock');
       setHubCriteriaFilter('all');
@@ -425,7 +460,7 @@ export function App() {
         'info',
       );
     },
-    [notify],
+    [demoBackend, notify],
   );
 
   const handleExitDemo = useCallback(() => {
@@ -437,18 +472,19 @@ export function App() {
 
   const handleSelectDemoPersona = useCallback(
     (nextUid: string) => {
+      if (!demoBackend) return;
       sessionStorage.setItem(DEMO_UID_STORAGE_KEY, nextUid);
       setDemoUid(nextUid);
-      const famId = getDemoUserIndex(nextUid).activeFamilyId;
+      const famId = demoBackend.getDemoUserIndex(nextUid).activeFamilyId;
       if (famId) {
-        demoTouchPresence(famId, nextUid);
+        demoBackend.demoTouchPresence(famId, nextUid);
       }
-      const persona = DEMO_PERSONAS.find((p) => p.uid === nextUid);
+      const persona = demoBackend.DEMO_PERSONAS.find((p) => p.uid === nextUid);
       if (persona) {
         notify(`Switched demo view to ${persona.displayName} (${persona.deviceLabel}).`, 'info');
       }
     },
-    [notify],
+    [demoBackend, notify],
   );
 
   const handleGoogleSignIn = async () => {
@@ -563,7 +599,13 @@ export function App() {
         family={activeFamily}
         members={activeMembers}
         onSignOut={() => void handleSignOut()}
-        onLeftFamily={clearPendingInvite}
+        onStartingLeave={() => {
+          intentionalLeaveRef.current = true;
+        }}
+        onLeftFamily={() => {
+          intentionalLeaveRef.current = false;
+          clearPendingInvite();
+        }}
         onNotify={notify}
         onModalStateChange={setModalOpen}
       />
@@ -573,8 +615,18 @@ export function App() {
   let content = null;
   let showBottomNav = false;
 
-  if (isDemoMode && activeDemoPersona && demoSnapshot) {
-    const demoActions = createDemoFamilyActions(activeDemoPersona);
+  if (isDemoMode && (!demoBackend || !activeDemoPersona || !demoSnapshot)) {
+    content = (
+      <main className="page-shell centered-shell">
+        <div className="hero-card loading-card">
+          <h1 className="page-title">Family Hub</h1>
+          <p className="lead-text">Loading interactive 4-device demo…</p>
+          <progress aria-label="Loading demo workspace" />
+        </div>
+      </main>
+    );
+  } else if (isDemoMode && demoBackend && activeDemoPersona && demoSnapshot) {
+    const demoActions = demoBackend.createDemoFamilyActions(activeDemoPersona);
     if (!demoSnapshot.family || !demoSnapshot.userIndex.activeFamilyId) {
       content = (
         <OnboardingView
@@ -620,7 +672,7 @@ export function App() {
         busy={authBusy}
         errorMessage={authError}
         onGoogleSignIn={() => void handleGoogleSignIn()}
-        onLaunchDemo={handleLaunchDemo}
+        onLaunchDemo={(mode) => void handleLaunchDemo(mode)}
       />
     );
   } else {
@@ -663,29 +715,45 @@ export function App() {
 
   return (
     <div className={showBottomNav ? 'app-frame has-bottom-nav' : 'app-frame'}>
-      {isDemoMode && activeDemoPersona && (
-        <DemoBar
-          activeUid={activeDemoPersona.uid}
-          onSelectPersona={handleSelectDemoPersona}
-          onResetSeeded={() => handleLaunchDemo('seeded')}
-          onSimulateUpdate={() => {
-            setSimulatedUpdate({
-              version: '0.4.1',
-              commit: 'demo401',
-              buildId: '0.4.1+demo401',
-              builtAt: new Date().toISOString(),
-            });
-            notify('Simulated new release v0.4.1 available.', 'info');
-          }}
-          onExitDemo={handleExitDemo}
-        />
+      {isDemoMode && demoBackend && activeDemoPersona && (
+        <Suspense fallback={null}>
+          <DemoBar
+            activeUid={activeDemoPersona.uid}
+            personas={demoBackend.DEMO_PERSONAS}
+            nextVersionLabel="0.4.2"
+            onSelectPersona={handleSelectDemoPersona}
+            onResetSeeded={() => void handleLaunchDemo('seeded')}
+            onSimulateUpdate={() => {
+              setSimulatedUpdate({
+                version: '0.4.2',
+                commit: 'demo402',
+                buildId: '0.4.2+demo402',
+                builtAt: new Date().toISOString(),
+              });
+              notify('Simulated new release v0.4.2 available.', 'info');
+            }}
+            onExitDemo={handleExitDemo}
+          />
+        </Suspense>
       )}
       <UpdateBar
         pendingUpdate={effectivePendingUpdate}
         applying={applyingUpdate}
         onApply={handleApplyUpdate}
       />
-      {content}
+      <Suspense
+        fallback={
+          <main className="page-shell centered-shell">
+            <div className="hero-card loading-card">
+              <h1 className="page-title">Family Hub</h1>
+              <p className="lead-text">Loading view…</p>
+              <progress aria-label="Loading view" />
+            </div>
+          </main>
+        }
+      >
+        {content}
+      </Suspense>
       <VersionFooter
         release={effectiveRelease}
         checking={checkingUpdate}

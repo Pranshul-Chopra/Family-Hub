@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ActiveUserProfile, FamilyActions } from '../lib/familyBackend';
+import { useLiveClock } from '../hooks/useLiveClock';
 import type {
   CriteriaDoc,
   FamilyDoc,
@@ -14,12 +15,15 @@ import {
   AVAILABILITY_META,
   formatHolidayRange,
   formatLastSeenShort,
-  getTodayCalendarDate,
   resolveEffectiveMemberStatus,
   STATUS_PRESETS,
   type StatusPreset,
 } from '../lib/statusHelpers';
-import { computeMemberRoutineProgress } from '../lib/routineHelpers';
+import {
+  computeMemberRoutineProgress,
+  indexRoutineRuns,
+  resolveRoutineRunForDate,
+} from '../lib/routineHelpers';
 import { getStoreSpotlightItems, resolveCriteriaDisplay } from '../lib/stockHelpers';
 import { friendlyFirebaseError } from '../lib/validation';
 import { HolidayEditorDialog } from './HolidayEditorDialog';
@@ -71,8 +75,9 @@ export function HomeDashboardView({
   const [busy, setBusy] = useState(false);
   const [imgErrors, setImgErrors] = useState<Record<string, boolean>>({});
 
+  const { todayIso, nowMs } = useLiveClock();
   const selfMember = members.find((m) => m.uid === user.uid) ?? null;
-  const selfEffective = selfMember ? resolveEffectiveMemberStatus(selfMember) : null;
+  const selfEffective = selfMember ? resolveEffectiveMemberStatus(selfMember, nowMs, todayIso) : null;
   const quickPresets = STATUS_PRESETS.filter((p) => QUICK_PRESET_IDS.includes(p.id));
 
   const anyModalOpen = Boolean(statusModalOpen || holidayModalOpen || inspectMember);
@@ -133,7 +138,7 @@ export function HomeDashboardView({
 
   const counts = members.reduce(
     (acc, member) => {
-      const eff = resolveEffectiveMemberStatus(member);
+      const eff = resolveEffectiveMemberStatus(member, nowMs, todayIso);
       if (eff.onHolidayToday) acc.holiday += 1;
       if (eff.availability === 'available') acc.available += 1;
       else if (eff.availability === 'busy') acc.busy += 1;
@@ -143,13 +148,31 @@ export function HomeDashboardView({
     { available: 0, busy: 0, away: 0, holiday: 0 },
   );
 
-  const todayIso = getTodayCalendarDate();
-  const inspectedEffective = inspectMember ? resolveEffectiveMemberStatus(inspectMember) : null;
+  const runsById = useMemo(() => indexRoutineRuns(routineRuns), [routineRuns]);
+  const memberByUid = useMemo(() => new Map(members.map((m) => [m.uid, m])), [members]);
+  const preResolvedRoutines = useMemo(
+    () =>
+      routineTemplates
+        .filter((t) => !t.archived)
+        .map((t) => resolveRoutineRunForDate(t, members, runsById, todayIso, memberByUid)),
+    [memberByUid, members, routineTemplates, runsById, todayIso],
+  );
+
+  const inspectedEffective = inspectMember
+    ? resolveEffectiveMemberStatus(inspectMember, nowMs, todayIso)
+    : null;
   const storeItems = getStoreSpotlightItems(stockItems);
   const requestedCount = stockItems.filter((i) => i.stockState === 'requested').length;
   const lowCount = stockItems.filter((i) => i.stockState === 'low').length;
   const selfRoutineSummary = selfMember
-    ? computeMemberRoutineProgress(selfMember.uid, routineTemplates, members, routineRuns, todayIso)
+    ? computeMemberRoutineProgress(
+        selfMember.uid,
+        routineTemplates,
+        members,
+        runsById,
+        todayIso,
+        preResolvedRoutines,
+      )
     : null;
 
   const memberName = (uid: string | null): string | null => {
@@ -384,15 +407,16 @@ export function HomeDashboardView({
           <ul className="status-grid">
             {members.map((member) => {
               const isSelf = member.uid === user.uid;
-              const eff = resolveEffectiveMemberStatus(member);
+              const eff = resolveEffectiveMemberStatus(member, nowMs, todayIso);
               const meta = AVAILABILITY_META[eff.availability];
               const initial = (member.displayName || member.email || 'F').charAt(0).toUpperCase();
               const routineSummary = computeMemberRoutineProgress(
                 member.uid,
                 routineTemplates,
                 members,
-                routineRuns,
+                runsById,
                 todayIso,
+                preResolvedRoutines,
               );
 
               return (
@@ -431,7 +455,7 @@ export function HomeDashboardView({
                             {isSelf && <span className="pill pill-you">You</span>}
                           </div>
                           <span className="member-device">
-                            {member.deviceLabel} · {formatLastSeenShort(member)}
+                            {member.deviceLabel} · {formatLastSeenShort(member, nowMs)}
                           </span>
                         </div>
                       </div>
@@ -525,7 +549,7 @@ export function HomeDashboardView({
           <div className="content-stack">
             <p className="modal-body-text">
               {inspectMember.email} · {inspectMember.deviceLabel} ·{' '}
-              {formatLastSeenShort(inspectMember)}
+              {formatLastSeenShort(inspectMember, nowMs)}
             </p>
             <div className="invite-code-box">
               <div className="status-headline">

@@ -1,7 +1,9 @@
-import { DEMO_PERSONAS } from '../lib/demoStore';
+import type { DemoPersona } from '../lib/demoBackend';
 
 interface DemoBarProps {
   activeUid: string;
+  personas: DemoPersona[];
+  nextVersionLabel?: string;
   onSelectPersona: (uid: string) => void;
   onResetSeeded: () => void;
   onSimulateUpdate: () => void;
@@ -10,6 +12,8 @@ interface DemoBarProps {
 
 export function DemoBar({
   activeUid,
+  personas,
+  nextVersionLabel = '0.4.2',
   onSelectPersona,
   onResetSeeded,
   onSimulateUpdate,
@@ -29,7 +33,7 @@ export function DemoBar({
             value={activeUid}
             onChange={(e) => onSelectPersona(e.target.value)}
           >
-            {DEMO_PERSONAS.map((persona) => (
+            {personas.map((persona) => (
               <option key={persona.uid} value={persona.uid}>
                 {persona.displayName} ({persona.deviceLabel})
               </option>
@@ -39,7 +43,7 @@ export function DemoBar({
 
         <div className="demo-actions">
           <button type="button" className="btn btn-outline btn-sm" onClick={onSimulateUpdate}>
-            Simulate v0.1.1 Update
+            Simulate v{nextVersionLabel} Update
           </button>
           <button type="button" className="btn btn-secondary btn-sm" onClick={onResetSeeded}>
             Reset 4 Devices

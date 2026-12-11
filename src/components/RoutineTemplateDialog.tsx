@@ -122,8 +122,22 @@ export function RoutineTemplateDialog({
     setConfirmDelete(false);
 
     const otherMember = members.find((m) => m.uid !== selfUid)?.uid ?? members[0]?.uid ?? '';
+    const validMemberUids = new Set(members.map((m) => m.uid));
 
     if (template) {
+      const sanitizedAssignees = template.assigneeUids.filter((id) => validMemberUids.has(id));
+      const sanitizedParticipants = template.participantUids.filter(
+        (id) => id === selfUid || id === template.createdByUid || validMemberUids.has(id),
+      );
+      if (!sanitizedParticipants.includes(template.createdByUid)) {
+        sanitizedParticipants.unshift(template.createdByUid);
+      }
+      if (!sanitizedParticipants.includes(selfUid)) {
+        sanitizedParticipants.push(selfUid);
+      }
+      const savedBackup = template.holidayBehavior.backupUid;
+      const validBackup = savedBackup && validMemberUids.has(savedBackup) ? savedBackup : otherMember;
+
       setTitle(template.title);
       setCriteriaId(template.criteriaId || 'general');
       setFrequency(template.schedule.frequency);
@@ -136,14 +150,12 @@ export function RoutineTemplateDialog({
           ? template.items.map((s) => ({ ...s }))
           : [{ id: 'step_1', title: '' }],
       );
-      setAssigneeUids([...template.assigneeUids]);
+      setAssigneeUids(sanitizedAssignees);
       setReassignOnHoliday(template.holidayBehavior.mode === 'reassign');
-      setBackupUid(template.holidayBehavior.backupUid || otherMember);
+      setBackupUid(validBackup);
       setIsCriticalHealth(template.isCriticalHealth);
       setVisibility(template.visibility);
-      setParticipantUids(
-        template.participantUids.length > 0 ? template.participantUids : [selfUid],
-      );
+      setParticipantUids(sanitizedParticipants);
     } else {
       const initialTopic =
         defaultCriteriaId !== 'all' && activeTopics.some((c) => c.id === defaultCriteriaId)
@@ -182,8 +194,14 @@ export function RoutineTemplateDialog({
     );
   };
 
+  const creatorUid = template?.createdByUid ?? selfUid;
+  const isCreator = !template || template.createdByUid === selfUid;
+  const canDelete = Boolean(
+    template && onDelete && (template.visibility === 'family' || template.createdByUid === selfUid),
+  );
+
   const toggleParticipant = (uid: string) => {
-    if (uid === selfUid) return;
+    if (uid === selfUid || uid === creatorUid) return;
     setParticipantUids((prev) =>
       prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid],
     );
@@ -518,13 +536,14 @@ export function RoutineTemplateDialog({
         </div>
 
         <fieldset className="preset-fieldset">
-          <legend>Visibility</legend>
+          <legend>Visibility{!isCreator ? ' (creator only)' : ''}</legend>
           <div className="preset-grid">
             <label className="preset-option">
               <input
                 type="radio"
                 name="routineVisibility"
                 value="family"
+                disabled={!isCreator}
                 checked={visibility === 'family'}
                 onChange={() => setVisibility('family')}
               />
@@ -535,6 +554,7 @@ export function RoutineTemplateDialog({
                 type="radio"
                 name="routineVisibility"
                 value="private"
+                disabled={!isCreator}
                 checked={visibility === 'private'}
                 onChange={() => setVisibility('private')}
               />
@@ -549,18 +569,24 @@ export function RoutineTemplateDialog({
             <div className="participant-check-list">
               {members.map((member) => {
                 const isSelf = member.uid === selfUid;
-                const checked = isSelf || participantUids.includes(member.uid);
+                const isDocCreator = member.uid === creatorUid;
+                const locked = isSelf || isDocCreator;
+                const checked = locked || participantUids.includes(member.uid);
                 return (
                   <label key={member.uid} className="participant-check-item">
                     <input
                       type="checkbox"
                       checked={checked}
-                      disabled={isSelf}
+                      disabled={locked}
                       onChange={() => toggleParticipant(member.uid)}
                     />
                     <span>
                       {member.displayName}
-                      {isSelf ? ' (Always included)' : ''}
+                      {isDocCreator && !isSelf
+                        ? ' (Creator · Always included)'
+                        : isSelf
+                          ? ' (Always included)'
+                          : ''}
                     </span>
                   </label>
                 );
@@ -581,7 +607,7 @@ export function RoutineTemplateDialog({
                 {template.archived ? 'Restore' : 'Archive'}
               </button>
             )}
-            {template && onDelete && (
+            {canDelete && template && onDelete && (
               <button
                 type="button"
                 className={confirmDelete ? 'btn btn-danger btn-sm' : 'btn btn-danger-outline btn-sm'}

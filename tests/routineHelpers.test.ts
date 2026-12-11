@@ -9,9 +9,11 @@ import type {
 import {
   computeMemberRoutineProgress,
   formatScheduleLabel,
+  getActiveRoutineCycleKeys,
   getCycleKeyForSchedule,
   getIsoWeekKey,
   getRoutineRunDocId,
+  indexRoutineRuns,
   isTemplateScheduledForDate,
   mergeRoutineSnapshots,
   resolveRoutineRunForDate,
@@ -213,4 +215,34 @@ test('routine validators and deduplicating helpers handle invalid inputs', () =>
   assert.ok(validateRoutineItems([{ id: '1', title: '   ' }]));
   assert.equal(sanitizeRoutineItems([{ id: 'a', title: ' Pill ' }, { id: 'a', title: 'Water' }]).length, 2);
   assert.equal(mergeRoutineSnapshots([{ id: 't1' }], [{ id: 't1' }, { id: 't2' }]).length, 2);
+});
+
+test('getActiveRoutineCycleKeys and preResolved index map match linear routine resolution', () => {
+  const keys = getActiveRoutineCycleKeys('2026-12-10');
+  assert.deepEqual(keys, ['2026-12-10', '2026-W50', '2026-12', 'on_demand']);
+
+  const members = [makeMember('u1', 'Maya', false), makeMember('u2', 'Alex', true)];
+  const shared = makeTemplate({ id: 't1', title: 'Shared', assigneeUids: ['u1', 'u2'] });
+  const runDoc: RoutineRunDoc = {
+    id: 't1_2026-12-10',
+    templateId: 't1',
+    cycleKey: '2026-12-10',
+    visibility: 'family',
+    participantUids: [],
+    effectiveAssigneeUids: ['u1'],
+    completedItemIds: ['s1'],
+    itemChecks: { s1: { byUid: 'u1', at: ts(2000) } },
+    skippedReason: null,
+    updatedAt: ts(2000),
+  };
+
+  const runsById = indexRoutineRuns([runDoc]);
+  const resolved = resolveRoutineRunForDate(shared, members, runsById, '2026-12-10');
+  assert.equal(resolved.holidayState, 'partial_holiday');
+
+  const direct = computeMemberRoutineProgress('u1', [shared], members, [runDoc], '2026-12-10');
+  const indexed = computeMemberRoutineProgress('u1', [shared], members, runsById, '2026-12-10', [
+    resolved,
+  ]);
+  assert.deepEqual(indexed, direct);
 });

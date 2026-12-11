@@ -105,6 +105,18 @@ export function getRoutineRunDocId(templateId: string, cycleKey: string): string
   return `${templateId}_${cycleKey}`;
 }
 
+export function getActiveRoutineCycleKeys(dateIso = getTodayCalendarDate()): string[] {
+  return Array.from(new Set([dateIso, getIsoWeekKey(dateIso), dateIso.slice(0, 7), 'on_demand']));
+}
+
+export function indexRoutineRuns(runs: RoutineRunDoc[]): Map<string, RoutineRunDoc> {
+  const map = new Map<string, RoutineRunDoc>();
+  for (const run of runs) {
+    map.set(run.id, run);
+  }
+  return map;
+}
+
 export function isTemplateScheduledForDate(
   template: RoutineTemplateDoc,
   dateIso: string,
@@ -147,15 +159,18 @@ export interface ResolvedRoutineView {
 export function resolveRoutineRunForDate(
   template: RoutineTemplateDoc,
   members: FamilyMemberDoc[],
-  runs: RoutineRunDoc[],
+  runs: RoutineRunDoc[] | ReadonlyMap<string, RoutineRunDoc>,
   dateIso = getTodayCalendarDate(),
+  memberByUidMap?: ReadonlyMap<string, FamilyMemberDoc>,
 ): ResolvedRoutineView {
   const cycleKey = getCycleKeyForSchedule(template.schedule.frequency, dateIso);
   const runDocId = getRoutineRunDocId(template.id, cycleKey);
-  const run = runs.find((r) => r.id === runDocId) ?? null;
+  const run = Array.isArray(runs)
+    ? (runs.find((r) => r.id === runDocId) ?? null)
+    : (runs.get(runDocId) ?? null);
   const scheduledToday = isTemplateScheduledForDate(template, dateIso);
 
-  const memberByUid = new Map(members.map((m) => [m.uid, m]));
+  const memberByUid = memberByUidMap ?? new Map(members.map((m) => [m.uid, m]));
   const activeAssignees = template.assigneeUids.filter((uid) => memberByUid.has(uid));
 
   const onHolidayAssignees: FamilyMemberDoc[] = [];
@@ -240,8 +255,9 @@ export function computeMemberRoutineProgress(
   memberUid: string,
   templates: RoutineTemplateDoc[],
   members: FamilyMemberDoc[],
-  runs: RoutineRunDoc[],
+  runs: RoutineRunDoc[] | ReadonlyMap<string, RoutineRunDoc>,
   dateIso = getTodayCalendarDate(),
+  preResolved?: ResolvedRoutineView[],
 ): MemberRoutineSummary {
   let completedSteps = 0;
   let totalSteps = 0;
@@ -249,9 +265,44 @@ export function computeMemberRoutineProgress(
   let completedRoutineCount = 0;
   let pausedCount = 0;
 
+  if (preResolved) {
+    for (const resolved of preResolved) {
+      const tpl = resolved.template;
+      if (tpl.archived || tpl.schedule.frequency === 'on_demand' || !resolved.scheduledToday) {
+        continue;
+      }
+
+      const assignedOriginally = tpl.assigneeUids.includes(memberUid);
+      const assignedToday = resolved.effectiveAssigneeUids.includes(memberUid);
+      const onHoliday = resolved.onHolidayAssignees.some((m) => m.uid === memberUid);
+
+      if (onHoliday && (resolved.pausedOnHoliday || assignedOriginally)) {
+        pausedCount += 1;
+        continue;
+      }
+
+      if (assignedToday) {
+        activeRoutineCount += 1;
+        totalSteps += resolved.totalCount;
+        completedSteps += resolved.completedCount;
+        if (resolved.isComplete) completedRoutineCount += 1;
+      }
+    }
+    return {
+      completedSteps,
+      totalSteps,
+      activeRoutineCount,
+      completedRoutineCount,
+      pausedCount,
+    };
+  }
+
+  const runMap = Array.isArray(runs) ? indexRoutineRuns(runs) : runs;
+  const memberByUid = new Map(members.map((m) => [m.uid, m]));
+
   for (const tpl of templates) {
     if (tpl.archived || tpl.schedule.frequency === 'on_demand') continue;
-    const resolved = resolveRoutineRunForDate(tpl, members, runs, dateIso);
+    const resolved = resolveRoutineRunForDate(tpl, members, runMap, dateIso, memberByUid);
     if (!resolved.scheduledToday) continue;
 
     const assignedOriginally = tpl.assigneeUids.includes(memberUid);

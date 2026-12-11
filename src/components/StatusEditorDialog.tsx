@@ -24,9 +24,16 @@ export function StatusEditorDialog({
   const [etaMinutes, setEtaMinutes] = useState<string>('');
   const [expiryMode, setExpiryMode] = useState<'none' | '1' | '2' | '4' | 'eod'>('none');
 
+  const etaPresetValues = ['10', '20', '30', '45', '60'];
+  const hasCustomEta = Boolean(etaMinutes && !etaPresetValues.includes(etaMinutes));
+
   useEffect(() => {
     if (!open) return;
-    if (currentStatus) {
+    const nowMs = Date.now();
+    const isExpired = Boolean(
+      currentStatus?.expiresAt && currentStatus.expiresAt.toMillis() <= nowMs,
+    );
+    if (currentStatus && !isExpired) {
       const matched = STATUS_PRESETS.find(
         (p) => p.label === currentStatus.label && p.availability === currentStatus.availability,
       );
@@ -34,7 +41,7 @@ export function StatusEditorDialog({
       setCustomLabel(currentStatus.label);
       setNote(currentStatus.note ?? '');
       if (currentStatus.etaAt) {
-        const mins = Math.max(5, Math.round((currentStatus.etaAt.toMillis() - Date.now()) / 60_000));
+        const mins = Math.max(5, Math.round((currentStatus.etaAt.toMillis() - nowMs) / 60_000));
         setEtaMinutes(String(mins));
       } else {
         setEtaMinutes('');
@@ -143,6 +150,9 @@ export function StatusEditorDialog({
               onChange={(e) => setEtaMinutes(e.target.value)}
             >
               <option value="">No ETA</option>
+              {hasCustomEta && (
+                <option value={etaMinutes}>In ~{etaMinutes} minutes (current)</option>
+              )}
               <option value="10">In ~10 minutes</option>
               <option value="20">In ~20 minutes</option>
               <option value="30">In ~30 minutes</option>

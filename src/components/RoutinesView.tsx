@@ -1,4 +1,4 @@
-import { useId, useState, type CSSProperties } from 'react';
+import { useId, useMemo, useState, type CSSProperties } from 'react';
 import type { ActiveUserProfile } from '../lib/familyBackend';
 import type {
   CriteriaDoc,
@@ -8,6 +8,7 @@ import type {
 } from '../types/family';
 import {
   formatScheduleLabel,
+  indexRoutineRuns,
   resolveRoutineRunForDate,
   type ResolvedRoutineView,
 } from '../lib/routineHelpers';
@@ -22,6 +23,8 @@ interface RoutinesViewProps {
   criteria: CriteriaDoc[];
   templates: RoutineTemplateDoc[];
   runs: RoutineRunDoc[];
+  todayIso?: string;
+  pendingStepKeys?: Record<string, boolean>;
   selectedCriteriaFilter: string;
   onSelectCriteriaFilter: (criteriaId: string) => void;
   busy: boolean;
@@ -38,6 +41,8 @@ export function RoutinesView({
   criteria,
   templates,
   runs,
+  todayIso: todayIsoProp,
+  pendingStepKeys = {},
   selectedCriteriaFilter,
   onSelectCriteriaFilter,
   busy,
@@ -48,14 +53,20 @@ export function RoutinesView({
   onRestoreTemplate,
 }: RoutinesViewProps) {
   const [filterMode, setFilterMode] = useState<RoutineFilterMode>('today');
-  const todayIso = getTodayCalendarDate();
+  const todayIso = todayIsoProp ?? getTodayCalendarDate();
   const baseHeadingId = useId();
 
-  const activeTemplates = templates.filter((t) => !t.archived);
-  const archivedTemplates = templates.filter((t) => t.archived);
+  const activeTemplates = useMemo(() => templates.filter((t) => !t.archived), [templates]);
+  const archivedTemplates = useMemo(() => templates.filter((t) => t.archived), [templates]);
+  const runsById = useMemo(() => indexRoutineRuns(runs), [runs]);
+  const memberByUid = useMemo(() => new Map(members.map((m) => [m.uid, m])), [members]);
 
-  const resolvedAll = activeTemplates.map((tpl) =>
-    resolveRoutineRunForDate(tpl, members, runs, todayIso),
+  const resolvedAll = useMemo(
+    () =>
+      activeTemplates.map((tpl) =>
+        resolveRoutineRunForDate(tpl, members, runsById, todayIso, memberByUid),
+      ),
+    [activeTemplates, memberByUid, members, runsById, todayIso],
   );
 
   const activeTopics = criteria.filter((c) => !c.archived);
@@ -250,6 +261,16 @@ export function RoutinesView({
                   </div>
                 )}
 
+                {view.holidayState === 'partial_holiday' && (
+                  <div className="holiday-strip routine-reassign-strip" role="status">
+                    <span aria-hidden="true">🏖️</span>
+                    <span>
+                      {view.onHolidayAssignees.map((m) => memberName(m.uid)).join(', ')} on
+                      Holiday today · Continuing with {assigneeNames}
+                    </span>
+                  </div>
+                )}
+
                 {!view.pausedOnHoliday && (
                   <>
                     <div className="routine-progress-row">
@@ -270,6 +291,7 @@ export function RoutinesView({
                       {template.items.map((step) => {
                         const checked = view.completedItemIds.includes(step.id);
                         const checkMeta = view.run?.itemChecks?.[step.id];
+                        const stepBusy = Boolean(pendingStepKeys[`${template.id}_${step.id}`]);
                         return (
                           <li key={step.id} className="routine-step-item">
                             <label className="routine-step-label">
@@ -277,7 +299,7 @@ export function RoutinesView({
                                 type="checkbox"
                                 className="routine-checkbox"
                                 checked={checked}
-                                disabled={busy}
+                                disabled={stepBusy}
                                 onChange={(e) =>
                                   void onToggleStep(view, step.id, e.target.checked)
                                 }

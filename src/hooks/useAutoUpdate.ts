@@ -15,9 +15,10 @@ const PERIODIC_CHECK_MS = 10 * 60_000;
 
 interface UseAutoUpdateOptions {
   onNotify: (text: string, tone: 'success' | 'error' | 'info') => void;
+  pauseAutoReload?: boolean;
 }
 
-export function useAutoUpdate({ onNotify }: UseAutoUpdateOptions) {
+export function useAutoUpdate({ onNotify, pauseAutoReload = false }: UseAutoUpdateOptions) {
   const [checking, setChecking] = useState(false);
   const [pendingUpdate, setPendingUpdate] = useState<VersionManifest | null>(null);
   const [applying, setApplying] = useState(false);
@@ -31,7 +32,7 @@ export function useAutoUpdate({ onNotify }: UseAutoUpdateOptions) {
         return;
       }
 
-      if (isUserActivelyEditing()) {
+      if (pauseAutoReload || isUserActivelyEditing()) {
         setPendingUpdate(manifest);
         return;
       }
@@ -43,7 +44,7 @@ export function useAutoUpdate({ onNotify }: UseAutoUpdateOptions) {
         void applyAppUpdate(manifest.buildId);
       }, 650);
     },
-    [onNotify],
+    [onNotify, pauseAutoReload],
   );
 
   const checkForUpdates = useCallback(
