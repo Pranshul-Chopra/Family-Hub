@@ -2,6 +2,10 @@
 
 All notable updates to Family Hub are tracked here.
 
+## [v0.4.1] - 2026-12-11
+
+- Harden security rules, offline sync, and bundle splitting
+
 ## [v0.4.0] - 2026-12-10
 
 - Implement Phase 4 Routine Templates and Holiday Auto-Skip
