@@ -2,6 +2,10 @@
 
 All notable updates to Family Hub are tracked here.
 
+## [v0.4.4] - 2026-12-11
+
+- style: standardize fluid relative mobile layout with container queries
+
 ## [v0.4.3] - 2026-12-11
 
 - Fix invite join race condition and orphaned member self-heal
