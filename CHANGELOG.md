@@ -2,6 +2,10 @@
 
 All notable updates to Family Hub are tracked here.
 
+## [v0.4.3] - 2026-12-11
+
+- Fix invite join race condition and orphaned member self-heal
+
 ## [v0.4.2] - 2026-12-11
 
 - Wire Firebase App Check and strict client photoURL hardening
