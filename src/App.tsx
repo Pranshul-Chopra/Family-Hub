@@ -20,6 +20,7 @@ import {
   subscribeFamilyStockItems,
   subscribeUserIndex,
   touchDevicePresence,
+  verifyIsFamilyMemberFromServer,
 } from './lib/familyService';
 import {
   createFirebaseFamilyActions,
@@ -255,24 +256,38 @@ export function App() {
           String((err as { code: unknown }).code) === 'permission-denied',
       );
 
+    let handlingRemoval = false;
+
     const handleRemovedOrDenied = async (reason: string) => {
-      if (cancelled) return;
-      const wasVoluntaryLeave = intentionalLeaveRef.current;
-      intentionalLeaveRef.current = false;
-      setFamily(null);
-      setMembers([]);
-      setCriteria([]);
-      setStockItems([]);
-      setRoutineTemplates([]);
-      setRoutineRuns([]);
-      setLoadingGroup(false);
+      if (cancelled || handlingRemoval) return;
+      handlingRemoval = true;
       try {
-        await clearActiveFamily(user.uid, activeFamilyId);
-      } catch {
-        // Ignore if already cleared.
-      }
-      if (!wasVoluntaryLeave) {
-        notify(reason, 'info');
+        // Confirm removal against the server so transient batch/cache races never kick a valid member.
+        if (!intentionalLeaveRef.current) {
+          const membershipStatus = await verifyIsFamilyMemberFromServer(activeFamilyId, user.uid);
+          if (cancelled || membershipStatus !== 'removed') {
+            return;
+          }
+        }
+        const wasVoluntaryLeave = intentionalLeaveRef.current;
+        intentionalLeaveRef.current = false;
+        setFamily(null);
+        setMembers([]);
+        setCriteria([]);
+        setStockItems([]);
+        setRoutineTemplates([]);
+        setRoutineRuns([]);
+        setLoadingGroup(false);
+        try {
+          await clearActiveFamily(user.uid, activeFamilyId);
+        } catch {
+          // Ignore if already cleared.
+        }
+        if (!wasVoluntaryLeave) {
+          notify(reason, 'info');
+        }
+      } finally {
+        handlingRemoval = false;
       }
     };
 
@@ -298,11 +313,11 @@ export function App() {
 
     const unsubMembers = subscribeFamilyMembers(
       activeFamilyId,
-      (nextMembers) => {
+      (nextMembers, fromCache) => {
         if (cancelled) return;
         setMembers(nextMembers);
         const stillMember = nextMembers.some((m) => m.uid === user.uid);
-        if (nextMembers.length > 0 && !stillMember) {
+        if (!fromCache && nextMembers.length > 0 && !stillMember) {
           void handleRemovedOrDenied('You were removed from the family group.');
         }
       },
@@ -720,17 +735,17 @@ export function App() {
           <DemoBar
             activeUid={activeDemoPersona.uid}
             personas={demoBackend.DEMO_PERSONAS}
-            nextVersionLabel="0.4.3"
+            nextVersionLabel="0.4.4"
             onSelectPersona={handleSelectDemoPersona}
             onResetSeeded={() => void handleLaunchDemo('seeded')}
             onSimulateUpdate={() => {
               setSimulatedUpdate({
-                version: '0.4.3',
-                commit: 'demo403',
-                buildId: '0.4.3+demo403',
+                version: '0.4.4',
+                commit: 'demo404',
+                buildId: '0.4.4+demo404',
                 builtAt: new Date().toISOString(),
               });
-              notify('Simulated new release v0.4.3 available.', 'info');
+              notify('Simulated new release v0.4.4 available.', 'info');
             }}
             onExitDemo={handleExitDemo}
           />

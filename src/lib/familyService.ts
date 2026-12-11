@@ -7,6 +7,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   getDocsFromServer,
   limit,
@@ -59,7 +60,7 @@ import {
   sanitizeHexColor,
   sortCriteriaList,
 } from './stockHelpers';
-import { generateInviteCode, normalizeInviteCode } from './validation';
+import { generateInviteCode, normalizeInviteCode, safeHttpsUrl } from './validation';
 
 const INVITE_TTL_DAYS = 30;
 
@@ -123,7 +124,7 @@ export async function ensureUserIndex(user: User): Promise<UserIndexDoc> {
   const snap = await getDoc(userRef);
   const safeName = resolveDisplayName(user);
   const email = (user.email ?? '').slice(0, 120);
-  const photoURL = user.photoURL ?? null;
+  const photoURL = safeHttpsUrl(user.photoURL);
 
   if (!snap.exists()) {
     const newDoc = {
@@ -163,13 +164,60 @@ export function subscribeUserIndex(
   onError: (err: unknown) => void,
 ): Unsubscribe {
   const database = requireDb();
+  let confirmedFamilyId: string | null = null;
+  let hasDeliveredInitial = false;
+  let lastEmittedKey = '';
+
   return onSnapshot(
     doc(database, 'users', uid),
+    { includeMetadataChanges: true },
     (snap) => {
-      onData(snap.exists() ? (snap.data() as UserIndexDoc) : null);
+      const data = snap.exists() ? (snap.data() as UserIndexDoc) : null;
+      const nextFamilyId = data?.activeFamilyId ?? null;
+
+      // Never trigger family group listeners from an uncommitted local batch write
+      // (such as joinFamilyWithCode/createFamilyGroup) before the server commits members/{uid}.
+      if (snap.metadata.hasPendingWrites && nextFamilyId !== null && nextFamilyId !== confirmedFamilyId) {
+        return;
+      }
+
+      if (!snap.metadata.hasPendingWrites) {
+        confirmedFamilyId = nextFamilyId;
+      }
+
+      const emitKey = data
+        ? `${nextFamilyId ?? 'null'}|${data.displayName}|${data.email}|${data.photoURL ?? ''}`
+        : 'null';
+      if (hasDeliveredInitial && emitKey === lastEmittedKey) {
+        return;
+      }
+      hasDeliveredInitial = true;
+      lastEmittedKey = emitKey;
+      onData(data);
     },
     onError,
   );
+}
+
+export async function verifyIsFamilyMemberFromServer(
+  familyId: string,
+  uid: string,
+): Promise<'member' | 'removed' | 'unknown'> {
+  const database = requireDb();
+  try {
+    const snap = await getDocFromServer(doc(database, 'families', familyId, 'members', uid));
+    return snap.exists() ? 'member' : 'removed';
+  } catch (err) {
+    if (
+      err &&
+      typeof err === 'object' &&
+      'code' in err &&
+      String((err as { code: unknown }).code) === 'permission-denied'
+    ) {
+      return 'removed';
+    }
+    return 'unknown';
+  }
 }
 
 export async function clearActiveFamily(
@@ -220,7 +268,7 @@ export async function createFamilyGroup(user: User, rawFamilyName: string): Prom
   const inviteCode = generateInviteCode();
   const safeName = resolveDisplayName(user);
   const email = (user.email ?? '').slice(0, 120);
-  const photoURL = user.photoURL ?? null;
+  const photoURL = safeHttpsUrl(user.photoURL);
 
   const batch = writeBatch(database);
 
@@ -299,21 +347,40 @@ export async function joinFamilyWithCode(user: User, rawCode: string): Promise<s
 
   const safeName = resolveDisplayName(user);
   const email = (user.email ?? '').slice(0, 120);
-  const photoURL = user.photoURL ?? null;
+  const photoURL = safeHttpsUrl(user.photoURL);
+
+  const memberRef = doc(database, 'families', preview.familyId, 'members', user.uid);
+  let alreadyMember = false;
+  try {
+    const existingMemberSnap = await getDocFromServer(memberRef);
+    alreadyMember = existingMemberSnap.exists();
+  } catch {
+    alreadyMember = false;
+  }
 
   const batch = writeBatch(database);
-  batch.set(doc(database, 'families', preview.familyId, 'members', user.uid), {
-    uid: user.uid,
-    displayName: safeName,
-    email,
-    photoURL,
-    role: 'member' satisfies MemberRole,
-    joinedWithCode: preview.code,
-    deviceLabel: detectDeviceLabel(),
-    lastSeenAt: serverTimestamp(),
-    joinedAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+  if (alreadyMember) {
+    batch.update(memberRef, {
+      displayName: safeName,
+      photoURL,
+      deviceLabel: detectDeviceLabel(),
+      lastSeenAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.set(memberRef, {
+      uid: user.uid,
+      displayName: safeName,
+      email,
+      photoURL,
+      role: 'member' satisfies MemberRole,
+      joinedWithCode: preview.code,
+      deviceLabel: detectDeviceLabel(),
+      lastSeenAt: serverTimestamp(),
+      joinedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
 
   batch.set(doc(database, 'users', user.uid), {
     uid: user.uid,
@@ -352,7 +419,7 @@ export function subscribeFamily(
 
 export function subscribeFamilyMembers(
   familyId: string,
-  onData: (members: FamilyMemberDoc[]) => void,
+  onData: (members: FamilyMemberDoc[], fromCache: boolean) => void,
   onError: (err: unknown) => void,
 ): Unsubscribe {
   const database = requireDb();
@@ -365,7 +432,7 @@ export function subscribeFamilyMembers(
     q,
     (snapshot) => {
       const list = snapshot.docs.map((d) => d.data() as FamilyMemberDoc);
-      onData(list);
+      onData(list, snapshot.metadata.fromCache);
     },
     onError,
   );
@@ -375,7 +442,7 @@ export async function touchDevicePresence(familyId: string, user: User): Promise
   const database = requireDb();
   await updateDoc(doc(database, 'families', familyId, 'members', user.uid), {
     displayName: resolveDisplayName(user),
-    photoURL: user.photoURL ?? null,
+    photoURL: safeHttpsUrl(user.photoURL),
     deviceLabel: detectDeviceLabel(),
     lastSeenAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
